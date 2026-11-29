@@ -4,12 +4,29 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>广州地铁 · 列车位置推演</title>
-<link rel="stylesheet" href="style.css?v=20261125a">
+<meta name="theme-color" content="#ffffff">
+<script>
+(function () {
+  try {
+    var mode = localStorage.getItem('gzmetro.theme.v1') || 'system';
+    if (mode !== 'system' && mode !== 'light' && mode !== 'dark') mode = 'system';
+    var dark = mode === 'dark' || (mode === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+    document.documentElement.setAttribute('data-theme-mode', mode);
+    var meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', dark ? '#0b0f14' : '#ffffff');
+  } catch (e) {}
+})();
+</script>
+<link rel="stylesheet" href="style.css?v=20261130d">
 </head>
 <body>
 <header class="top">
   <div class="brand">
-    <div class="mark logo wide"><img src="logo-full.png" alt="广州地铁"></div>
+    <div class="mark logo wide">
+      <img class="logoLight" src="logo.png" alt="广州地铁">
+      <img class="logoDark" src="logo-dark.png" alt="广州地铁">
+    </div>
     <div class="brandText">
       <h1>列车运行推演</h1>
       <p>列车位置 · 站点到站倒计时</p>
@@ -21,6 +38,7 @@
       <div id="dayType" class="sub">--</div>
     </div>
     <button id="speedBtn" class="ghostBtn" title="加速演示">1×</button>
+    <button id="themeBtn" class="ghostBtn themeBtn" title="颜色模式：跟随系统" aria-label="颜色模式">跟随</button>
     <button id="aboutBtn" class="ghostBtn round" title="数据说明">i</button>
   </div>
 </header>
@@ -34,6 +52,7 @@
   <span id="dataVer">时刻表 --</span>
 </div>
 
+<div class="shell">
 <nav id="lineBar" class="lineBar" aria-label="线路"></nav>
 
 <main class="layout">
@@ -66,9 +85,7 @@
       </div>
     </div>
 
-    <div id="stationBoard" class="stationBoard"></div>
-
-    <div id="dirCards" class="dirCards"></div>
+    <div id="forecastPanel" class="forecastPanel"></div>
 
     <div class="calib">
       <div class="calibHead">
@@ -83,7 +100,7 @@
         <button id="calibApply" class="calibBtn" type="button">重算</button>
         <button id="calibReset" class="calibClear" type="button" disabled>清除本机</button>
       </div>
-      <div id="calibNote" class="calibNote">看站台屏：选方向，填下一班还有几分钟；快车先勾“快车”；0 = 已到站</div>
+      <div id="calibNote" class="calibNote">看到站预报：选方向，填下一班还有几分钟；快车先勾“快车”；0 = 已到站</div>
     </div>
 
     <div class="panelFoot">
@@ -93,12 +110,17 @@
     </div>
   </aside>
 </main>
+</div>
 
 <div id="about" class="modal" hidden>
   <div class="modalCard">
     <button id="closeAbout" class="ghostBtn round close">×</button>
     <h2>这是什么</h2>
     <p>把几个广州地铁相关开源项目合在一起：用公开的首末班、发车间隔、区间运行时分和线路几何，按运行图推演<strong>每一列车此刻大概在哪</strong>，并算出<strong>每个站下一班还有多久</strong>。</p>
+    <h2>界面怎么显示</h2>
+    <p>浅色是白底、红色分隔线，深色是黑底、一条细白线；右上角按钮可以切换跟随系统 / 浅色 / 深色。左上角标志在深色下自动换成白字版，红色双拱保留；线路只用官方纯色，线路徽标放在地图左上角，支线沿用所属线路的徽标（如 3 号线北延段用 3 号线）。桌面线路切换在左侧，手机在底部横向滑动。</p>
+    <h2>颜色模式怎么切</h2>
+    <p>右上角“跟随 / 浅色 / 深色”按钮循环切换，选择保存在本机，下次打开仍然生效。选“跟随”时，系统切换深浅色会自动跟着变；手动选浅色或深色后，不再跟随系统。</p>
     <h2>为什么不是实时</h2>
     <p>广州地铁没有公开的车辆位置或 GTFS-RT 接口。官方仅在微信小程序里试点过“计划到站”，接口也已封禁。所以这里只能做到“运行图推演”，误差主要来自临时调度、加开、越行和晚点。</p>
     <h2>位置怎么算</h2>
@@ -107,12 +129,12 @@
     <p>首班从线路两端的终点站发出，到你选的站还要跑一段。所以站台首班写着 06:18，不代表 06:18 才有车；06:10 地图上已经能看到 06:00 发出的车在区间里。末班也一样：本站末班过后，线上仍有车在跑完区间。</p>
     <h2>列车会停站吗</h2>
     <p>会。中间站按 20–25 秒停站处理，起点站待发约 1 分 36 秒；停站时列车固定在站上，点开 tooltip 会显示“停站中 · 约 N 秒后发车”或“起点站停站中”。终点站到达显示“已到站”，起点站待发显示“始发”，两者是两列不同的车。快车只在停靠站停，跳停站直接通过。</p>
-    <h2>站台屏怎么读</h2>
-    <p>站点名下方是站台屏：把两个方向未来到站合并，按时间取最近三班，显示方向、快车标记、倒计时和到站钟点。它和下方两个方向卡片用的是同一套推演结果；站台屏看整体，方向卡片看每一班的“还有几站”。起点站待发的车标“始发”，终点站到达的车标“已到站”；如果地图上有一列快车停在站里，先看它的方向，再对站台屏的同方向一行。</p>
+    <h2>到站预报怎么读</h2>
+    <p>站点名下方是到站预报：按上行、下行分成两个板块，每个板块单独列出该方向未来三班，显示快车标记、倒计时和到站钟点。第一行是最近一班，左侧有红线标记；起点站待发的车标“始发”，终点站到达的车标“已到站”。如果地图上有一列快车停在站里，先看它的方向，再看同方向那个板块。</p>
     <h2>实际校正怎么用</h2>
-    <p>看站台屏“往 X 方向 还有 N 分钟”时，在右侧“实际校正”里选同一方向，填 N，点“重算”。如果这班是快车，先勾选“快车”；快车和普通车分开校正，互不覆盖。程序把这班车的模型到站时间对齐到 N，并把该类型今天这班及之后的班次整体平移；该站倒计时从这班开始，到站早于这班的同类型列车会从地图上隐去，发车早但到站晚的慢车仍保留。填 0 表示已经到站。没开共享时只影响本机当前线路的今天，换线或第二天自动失效；开了共享会同步给其他访客。它是一次观测修正，不会变成实时定位，也不能还原区间里的逐段晚点。</p>
+    <p>看到站预报“往 X 方向 还有 N 分钟”时，在右侧“实际校正”里选同一方向，填 N，点“重算”。如果这班是快车，先勾选“快车”；快车和普通车分开校正，互不覆盖。程序把这班车的模型到站时间对齐到 N，并把该类型今天这班及之后的班次整体平移；该站倒计时从这班开始，到站早于这班的同类型列车会从地图上隐去，发车早但到站晚的慢车仍保留。填 0 表示已经到站。没开共享时只影响本机当前线路的今天，换线或第二天自动失效；开了共享会同步给其他访客。它是一次观测修正，不会变成实时定位，也不能还原区间里的逐段晚点。</p>
     <h2>共享校正怎么同步</h2>
-    <p>如果配置了 Cloudflare Worker 共享服务，点“重算”后会把“模型到站时间”和“站台屏实际分钟”的差值提交到服务端；服务端按同一条线、同一方向、最近 45 分钟内的报告取中位数，其他访客打开页面会自动拉到这个平移量。共享服务只保存线路、方向、站点编号、时间差和匿名 IP 哈希，不保存原始 IP；同一 IP 一分钟最多提交 3 条。没配置共享服务时，校正只写本机 localStorage，别人看不到。</p>
+    <p>如果配置了 Cloudflare Pages 共享服务，点“重算”后会把“模型到站时间”和“到站预报实际分钟”的差值提交到服务端；服务端按同一条线、同一方向、最近 45 分钟内的报告取中位数，其他访客打开页面会自动拉到这个平移量。共享服务只保存线路、方向、站点编号、时间差和匿名 IP 哈希，不保存原始 IP；同一 IP 一分钟最多提交 3 条。没配置共享服务时，校正只写本机 localStorage，别人看不到。</p>
     <h2>快车怎么处理</h2>
     <p>18、14、21 号线按公开快车时刻表单独生成班次：橙色方块“快”是快车，只在停靠站进入倒计时，跳停站不显示。14 号线用 2026 年 3 月起增停竹料的 13 站方案；21 号线快车为天河公园短交路；18 号线时刻来自公开整理，工作日与周末暂按同一套。</p>
     <h2>箭头怎么看</h2>
@@ -132,6 +154,6 @@
 
 <script src="sync-config.js"></script>
 <script src="sync.js"></script>
-<script src="app.js?v=20261125b"></script>
+<script src="app.js?v=20261130d"></script>
 </body>
 </html>

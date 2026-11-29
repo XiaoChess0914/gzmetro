@@ -10,6 +10,8 @@ const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const ORIGIN_DWELL_MIN = 1.6;
 const LINE_MAX_KMH = { '十八号线': 160, '二十二号线': 160 };
 const CALIB_KEY = 'gzmetro.calib.v1';
+const THEME_KEY = 'gzmetro.theme.v1';
+const THEME_MODES = ['system', 'light', 'dark'];
 const SYNC = (typeof window !== 'undefined' && window.GZSync) || null;
 function syncEnabled() { return !!(SYNC && SYNC.enabled); }
 function todayKeyShanghai(d = new Date()) {
@@ -40,6 +42,7 @@ const state = {
   trains: [],
   tip: null,
   lastPanelSec: -1,
+  theme: 'system',
 };
 
 const depCache = new Map();
@@ -70,6 +73,52 @@ function setSpeed(s) {
   tick(true);
 }
 function dayTypeOf(d) { const w = d.getDay(); return w === 0 || w === 6 ? 'weekend' : 'weekday'; }
+function themeMedia() {
+  return (typeof window !== 'undefined' && typeof window.matchMedia === 'function')
+    ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+}
+function readTheme() {
+  try {
+    const v = typeof localStorage !== 'undefined' ? localStorage.getItem(THEME_KEY) : '';
+    return THEME_MODES.includes(v) ? v : 'system';
+  } catch { return 'system'; }
+}
+function applyTheme(mode, persist) {
+  const t = THEME_MODES.includes(mode) ? mode : 'system';
+  state.theme = t;
+  const mq = themeMedia();
+  const dark = t === 'dark' || (t === 'system' && !!(mq && mq.matches));
+  const root = typeof document !== 'undefined' ? document.documentElement : null;
+  if (root) {
+    root.setAttribute('data-theme', dark ? 'dark' : 'light');
+    root.setAttribute('data-theme-mode', t);
+  }
+  const meta = typeof document !== 'undefined' ? document.querySelector('meta[name="theme-color"]') : null;
+  if (meta) meta.setAttribute('content', dark ? '#0b0f14' : '#ffffff');
+  const btn = $('#themeBtn');
+  if (btn) {
+    const label = t === 'system' ? '跟随' : t === 'light' ? '浅色' : '深色';
+    btn.textContent = label;
+    btn.title = '颜色模式：' + (t === 'system' ? '跟随系统' : label) + '（点击切换）';
+    btn.setAttribute('aria-label', '颜色模式：' + label);
+  }
+  if (persist) {
+    try { localStorage.setItem(THEME_KEY, t); } catch {}
+  }
+  return t;
+}
+function cycleTheme() {
+  const idx = THEME_MODES.indexOf(state.theme);
+  return applyTheme(THEME_MODES[(idx + 1) % THEME_MODES.length], true);
+}
+function initTheme() {
+  applyTheme(readTheme(), false);
+  const mq = themeMedia();
+  if (!mq) return;
+  const onChange = () => { if (state.theme === 'system') applyTheme('system', false); };
+  if (typeof mq.addEventListener === 'function') mq.addEventListener('change', onChange);
+  else if (typeof mq.addListener === 'function') mq.addListener(onChange);
+}
 function todayKey(d = new Date()) {
   return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
 }
@@ -450,7 +499,7 @@ function renderCalib() {
     } else if (syncEnabled() && state.remoteError) {
       note.textContent = '共享服务连接失败：' + state.remoteError + '；可先用本机校正';
     } else {
-      note.textContent = '看站台屏：选方向，填下一班还有几分钟；快车先勾“快车”；0 = 已到站';
+      note.textContent = '看到站预报：选方向，填下一班还有几分钟；快车先勾“快车”；0 = 已到站';
     }
   }
   const mini = document.querySelector('.calibMini');
@@ -463,7 +512,7 @@ async function calibrationFromUI() {
   const eta = $('#calibEta');
   if (!eta) return;
   const raw = String(eta.value || '').trim();
-  if (!raw) { const note = $('#calibNote'); if (note) note.textContent = '先填站台屏上的分钟数'; return; }
+  if (!raw) { const note = $('#calibNote'); if (note) note.textContent = '先填到站预报里的分钟数'; return; }
   let r;
   try {
     const isExpress = !!($('#calibExpress') && $('#calibExpress').checked);
@@ -783,16 +832,58 @@ function lineSort(a, b) {
   if (va !== vb) return va - vb;
   return a.name.localeCompare(b.name, 'zh');
 }
+function isLightHex(hex) {
+  const h = String(hex || '').replace('#', '');
+  if (h.length !== 6) return false;
+  const c = [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16) / 255).map((v) => v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4));
+  return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2] > 0.5;
+}
+function lineRailCode(line) {
+  if (line.name === '三北线') return '3北';
+  if (line.name.includes('知识城')) return '14支';
+  if (line.name.includes('二沙岛')) return '12东';
+  if (line.code === 'THZ1') return '海珠';
+  if (line.code === 'THP1') return '黄埔1';
+  if (line.code === 'TNH1') return '南海1';
+  if (line.code === 'F2') return '佛2';
+  if (line.code === 'F3') return '佛3';
+  return line.code;
+}
+function lineBadgeMain(line) {
+  if (line.code === 'GF') return '广佛线';
+  if (line.code === 'APM') return 'APM';
+  if (line.code === 'F2') return '佛山2号线';
+  if (line.code === 'F3') return '佛山3号线';
+  if (line.group === 'tram') return line.name.replace(/(\d+)号线$/, '$1');
+  return line.code + '号线';
+}
+function lineBadgeSub(line) {
+  if (line.code === 'GF') return 'Guangfo Line';
+  if (line.code === 'APM') return 'APM';
+  if (line.code === 'F2') return 'Foshan Line 2';
+  if (line.code === 'F3') return 'Foshan Line 3';
+  if (line.code === 'THZ1') return 'Haizhu Tram Line 1';
+  if (line.code === 'THP1') return 'Huangpu Tram Line 1';
+  if (line.code === 'THP2') return 'Huangpu Tram Line 2';
+  if (line.code === 'TNH1') return 'Nanhai Tram Line 1';
+  return 'Line ' + line.code;
+}
+function lineBadgeHTML(line) {
+  return '<div class="lineBadge' + (isLightHex(line.color) ? ' on-light' : '') + '" style="--c:' + line.color + '">' +
+    '<b>' + lineBadgeMain(line) + '</b><span>' + lineBadgeSub(line) + '</span></div>';
+}
 function buildLineBar() {
   const bar = $('#lineBar');
   bar.innerHTML = '';
   const lines = [...state.data.lines].sort(lineSort);
   for (const line of lines) {
     const b = document.createElement('button');
-    b.className = 'chip';
+    b.className = 'railLine';
     b.style.setProperty('--c', line.color);
     b.dataset.key = line.name;
-    b.innerHTML = '<i></i><span>' + line.name.replace(/（.*?）/, (m) => m) + '</span>';
+    b.title = line.name;
+    b.innerHTML = '<span class="railSwatch' + (isLightHex(line.color) ? ' on-light' : '') + '">' + lineRailCode(line) + '</span>' +
+      '<span class="railName">' + line.name + '</span>';
     b.addEventListener('click', () => {
       const keep = state.line ? state.line.stations[state.station]?.name : null;
       selectLine(line, keep);
@@ -822,7 +913,7 @@ function selectLine(line, preferName) {
   state.view = { z: 1, x: 0, y: 0 };
   state.tip = null;
   $('#trainTip').hidden = true;
-  document.querySelectorAll('.chip').forEach((c) => c.classList.toggle('active', c.dataset.key === line.name));
+  document.querySelectorAll('.railLine').forEach((c) => c.classList.toggle('active', c.dataset.key === line.name));
   const sel = $('#stSelect');
   sel.innerHTML = line.stations.map((s, i) => '<option value="' + i + '">' + s.name + (s.hc && s.hc.length ? ' · 换乘' : '') + '</option>').join('');
   sel.value = String(state.station);
@@ -844,19 +935,6 @@ function renderMap() {
   const line = state.line;
   const svg = $('#map');
   svg.innerHTML = '';
-  const defs = svgEl('defs');
-  const grid = svgEl('pattern', { id: 'grid', width: 44, height: 44, patternUnits: 'userSpaceOnUse' });
-  grid.appendChild(svgEl('path', { d: 'M44 0H0V44', fill: 'none', stroke: 'rgba(120,160,220,.055)', 'stroke-width': 1 }));
-  defs.appendChild(grid);
-  const glow = svgEl('filter', { id: 'glow', x: '-40%', y: '-40%', width: '180%', height: '180%' });
-  glow.appendChild(svgEl('feGaussianBlur', { stdDeviation: 3.2, result: 'b' }));
-  const merge = svgEl('feMerge');
-  merge.appendChild(svgEl('feMergeNode', { in: 'b' }));
-  merge.appendChild(svgEl('feMergeNode', { in: 'SourceGraphic' }));
-  glow.appendChild(merge);
-  defs.appendChild(glow);
-  svg.appendChild(defs);
-  svg.appendChild(svgEl('rect', { x: 0, y: 0, width: 1000, height: 680, fill: 'url(#grid)' }));
 
   const world = svgEl('g', { id: 'world' });
   svg.appendChild(world);
@@ -872,9 +950,8 @@ function renderMap() {
     const [x, y] = proj(p[0], p[1]);
     return (i ? 'L' : 'M') + x.toFixed(1) + ' ' + y.toFixed(1);
   }).join(' ');
-  world.appendChild(svgEl('path', { d, fill: 'none', stroke: '#060c16', 'stroke-width': 13, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', opacity: 0.9 }));
-  world.appendChild(svgEl('path', { d, fill: 'none', stroke: line.color, 'stroke-width': 5.2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', opacity: 0.92 }));
-  world.appendChild(svgEl('path', { d, fill: 'none', stroke: line.color, 'stroke-width': 1.1, 'stroke-linecap': 'round', opacity: 0.35, filter: 'url(#glow)' }));
+  world.appendChild(svgEl('path', { d, class: 'mapCasing' }));
+  world.appendChild(svgEl('path', { d, class: 'mapLine', style: 'stroke:' + line.color }));
 
   const pts = line.stations.map((st) => stationXY(line, proj, st)).filter(Boolean);
   const placed = [];
@@ -895,15 +972,14 @@ function renderMap() {
     const selected = i === state.station;
     const g = svgEl('g', { class: 'stationNode', 'data-i': i });
     if (selected) {
-      g.appendChild(svgEl('circle', { cx: x, cy: y, r: 12, fill: 'none', stroke: '#7ff0c8', 'stroke-width': 1.2, opacity: 0.55, class: 'selRing' }));
+      g.appendChild(svgEl('circle', { cx: x, cy: y, r: 12, class: 'mapSelRing' }));
     }
     g.appendChild(svgEl('circle', {
       cx: x, cy: y, r: transfer ? 5.6 : 3.6,
-      fill: transfer ? '#0a1322' : '#dce8ff',
-      stroke: transfer ? line.color : '#0a1322',
-      'stroke-width': transfer ? 2.4 : 1.4,
+      class: transfer ? 'mapTransfer' : 'mapStation',
+      style: transfer ? 'stroke:' + line.color : '',
     }));
-    if (transfer) g.appendChild(svgEl('circle', { cx: x, cy: y, r: 1.7, fill: '#fff' }));
+    if (transfer) g.appendChild(svgEl('circle', { cx: x, cy: y, r: 1.7, class: 'mapTransferCore' }));
     g.appendChild(svgEl('circle', { cx: x, cy: y, r: 13, fill: 'transparent', style: 'cursor:pointer' }));
     const title = svgEl('title'); title.textContent = st.name; g.appendChild(title);
     g.addEventListener('click', (e) => { e.stopPropagation(); selectStation(i); });
@@ -945,17 +1021,15 @@ function renderMap() {
     boxes.push(rect);
     if (selected) {
       labels.appendChild(svgEl('rect', {
-        x: rect.x - 3, y: rect.y - 1, width: rect.w + 6, height: rect.h + 2, rx: 6,
-        fill: 'rgba(6,14,26,.92)', stroke: 'rgba(127,240,200,.55)', 'stroke-width': 1,
+        x: rect.x - 3, y: rect.y - 1, width: rect.w + 6, height: rect.h + 2, rx: 2, class: 'mapSelBox',
       }));
     }
     const t = svgEl('text', {
       x: rect.x + rect.w / 2, y: rect.y + rect.h / 2 + 0.5,
       'text-anchor': 'middle', 'dominant-baseline': 'middle',
-      'font-size': transfer ? 11.5 : 10.5,
+      class: 'mapLabel' + (transfer ? ' transfer' : '') + (selected ? ' selected' : ''),
+      style: 'font-size:' + (transfer ? 11.5 : 10.5) + 'px',
       'font-weight': selected ? 700 : (transfer ? 600 : 400),
-      fill: selected ? '#ffffff' : (transfer ? '#c3d4ef' : '#8fa4c4'),
-      style: 'pointer-events:none;paint-order:stroke;stroke:rgba(7,13,24,.85);stroke-width:2.5px',
     });
     t.textContent = name;
     labels.appendChild(t);
@@ -1024,22 +1098,20 @@ function updateTrains(now) {
       const g = svgEl('g', { class: 'trainDot' + (dir.express ? ' express' : '') + (pos.dwelling ? ' dwelling' : ''), style: 'cursor:pointer' });
       const angle = trainAngle(line, state.proj, pos);
       if (dir.express) {
-        g.appendChild(svgEl('rect', { x: x - 5.2, y: y - 5.2, width: 10.4, height: 10.4, rx: 2.4, fill: '#ff9f43', stroke: '#fff', 'stroke-width': 1.4 }));
-        const tx = svgEl('text', { x: x, y: y + 0.4, 'text-anchor': 'middle', 'dominant-baseline': 'middle', 'font-size': 7.2, 'font-weight': 800, fill: '#231303', style: 'pointer-events:none' });
+        g.appendChild(svgEl('rect', { x: x - 5.2, y: y - 5.2, width: 10.4, height: 10.4, rx: 2, class: 'trainExpressMark' }));
+        const tx = svgEl('text', { x: x, y: y + 0.4, 'text-anchor': 'middle', 'dominant-baseline': 'middle', style: 'font-size:7.2px', class: 'trainExpressText' });
         tx.textContent = '快';
         g.appendChild(tx);
       } else {
-        g.appendChild(svgEl('circle', { cx: x, cy: y, r: 10, fill: 'none', stroke: line.color, 'stroke-width': 1.2, opacity: 0.35, class: 'pulse' }));
-        g.appendChild(svgEl('circle', { cx: x, cy: y, r: 5.4, fill: '#ffffff', stroke: line.color, 'stroke-width': 2.2 }));
-        g.appendChild(svgEl('circle', { cx: x, cy: y, r: 1.5, fill: line.color }));
+        g.appendChild(svgEl('circle', { cx: x, cy: y, r: 10, class: 'trainPulse', style: 'stroke:' + line.color }));
+        g.appendChild(svgEl('circle', { cx: x, cy: y, r: 5.4, class: 'trainCore', style: 'stroke:' + line.color }));
+        g.appendChild(svgEl('circle', { cx: x, cy: y, r: 1.5, class: 'trainCenter', style: 'fill:' + line.color }));
       }
       const arrow = svgEl('g', { transform: 'translate(' + x.toFixed(2) + ' ' + y.toFixed(2) + ') rotate(' + angle.toFixed(1) + ')' });
       arrow.appendChild(svgEl('path', {
         d: 'M8.4 -3.2 L13.8 0 L8.4 3.2 Z',
-        fill: dir.express ? '#ffd08a' : line.color,
-        stroke: '#fff',
-        'stroke-width': 1.1,
-        'stroke-linejoin': 'round',
+        class: 'trainArrow',
+        fill: dir.express ? 'var(--express)' : line.color,
       }));
       g.appendChild(arrow);
       let nextName = pos.B.name;
@@ -1071,7 +1143,7 @@ function updateTrains(now) {
   const d0 = line.dirs[0];
   const expN = state.trains.filter((x) => x.express).length;
   const maxKmh = LINE_MAX_KMH[line.name];
-  hud.innerHTML = '<div class="hName">' + line.name + '</div>' +
+  hud.innerHTML = lineBadgeHTML(line) +
     '<div class="hSub">' + line.stations.length + ' 站 · 全程 ' + Math.round(d0.total) + ' 分 · ' + state.trains.length + ' 列车运行中' +
     (expN ? '（快车 ' + expN + '）' : '') + (maxKmh ? ' · 最高 ' + maxKmh + ' km/h' : '') + '</div>';
   $('#footTrains').textContent = state.trains.length + ' 列（推演' + (expN ? '，快车 ' + expN : '') + '）';
@@ -1101,144 +1173,81 @@ function stopsAhead(line, dir, stationIdx, pos) {
   return j - pos.i;
 }
 
+function nextStopLabel(line, dir, pos) {
+  if (!pos) return '';
+  if (dir.express) {
+    for (let k = pos.i + 1; k < dir.order.length; k++) {
+      const n = line.stations[dir.order[k]].name;
+      if (dir.stopSet.has(n)) return n;
+    }
+    return '终点站';
+  }
+  return pos.B ? pos.B.name : '';
+}
+
 function renderPanel(force) {
   const line = state.line;
   const st = line.stations[state.station];
   if (!st) return;
   $('#stName').textContent = st.name;
   const badges = [];
-  badges.push('<span class="badge" style="border-color:' + line.color + '66;color:' + line.color + '">' + line.name + '</span>');
+  badges.push('<span class="lineChip' + (isLightHex(line.color) ? ' on-light' : '') + '" style="background:' + line.color + '">' + line.name + '</span>');
   for (const h of (st.hc || [])) {
-    const c = colorByName.get(h) || '#8fa0bd';
-    badges.push('<span class="badge" style="border-color:' + c + '55;color:' + c + '">' + h + '</span>');
+    const c = colorByName.get(h) || 'var(--dim2)';
+    badges.push('<span class="badge"><i style="background:' + c + '"></i>' + h + '</span>');
   }
   $('#stBadges').innerHTML = badges.join('');
   $('#footData').textContent = state.data.serviceDate;
 
   const now = nowSim();
   const nowMin = simMinutes(now);
-  const board = [];
-  for (const dir of line.dirs) {
-    for (const x of nextArrivalsAt(dir, state.station, nowMin, 3)) board.push(x);
-  }
-  board.sort((a, b) => a.at - b.at);
-  const boardEl = $('#stationBoard');
-  if (boardEl) {
-    const top = board.slice(0, 3);
-    if (!top.length) {
-      boardEl.innerHTML = '<div class="boardHead"><span>站台屏</span><span>接下来 3 班</span></div><div class="boardEmpty">暂无后续列车</div>';
-    } else if (top[0].at - nowMin > 60) {
-      boardEl.innerHTML = '<div class="boardHead"><span>站台屏</span><span>接下来 3 班</span></div><div class="boardEmpty">现在非运营时间<br>今日首班约 ' + fmtHM(top[0].at) + '</div>';
-    } else {
-      const cells = top.map((x) => {
-        const atOrigin = x.j === 0;
-        const ref = atOrigin ? x.dep : x.at;
-        const diff = Math.max(0, ref - nowMin);
-        const totalSec = Math.round(diff * 60);
-        const mm = Math.floor(totalSec / 60), ss = totalSec % 60;
-        const here = nowMin >= x.at - 0.05 && nowMin <= x.leave + 0.05;
-        const soon = diff < 0.7;
-        const time = here
-          ? '<div class="boardTime soon">' + (atOrigin ? '始发' : '已到站') + '</div>'
-          : soon
-          ? '<div class="boardTime soon">' + (atOrigin ? '即将始发' : '即将到站') + '</div>'
-          : '<div class="boardTime">' + mm + '<small>分</small>' + String(ss).padStart(2, '0') + '<small>秒</small></div>';
-        return '<div class="boardCell' + (x.d.express ? ' exp' : '') + '">' +
-          '<div class="boardDir">' + (x.d.express ? '<span class="expTag">快</span>' : '') + '往 ' + x.d.to + '</div>' +
-          time +
-          '<div class="boardAt">' + fmtHM(ref) + (atOrigin ? ' 发车' : ' 到站') + '</div>' +
-        '</div>';
-      }).join('');
-      boardEl.innerHTML = '<div class="boardHead"><span>站台屏</span><span>接下来 3 班</span></div><div class="boardGrid">' + cells + '</div>';
+  const el = $('#forecastPanel');
+  if (!el) return;
+
+  const labels = ['本次列车', '下一班', '第三班'];
+  const renderDir = (dir) => {
+    const list = nextArrivalsAt(dir, state.station, nowMin, 3);
+    const head = '<div class="fcHead"><div class="fcTitle"><i></i>往 ' + dir.to + '</div>' +
+      '<div class="fcMeta">' + (list.length ? '接下来 ' + list.length + ' 班' : '暂无') + '</div></div>';
+    if (!list.length) {
+      return '<section class="fcPanel">' + head + '<div class="fcEmpty">' + (state.trains.length
+        ? '本方向末班已过<br>线上还有 ' + state.trains.length + ' 列车在跑完区间'
+        : '本方向暂无后续列车') + '</div></section>';
     }
-  }
-  const cards = [];
-  for (const dir of line.dirs) {
-    const exp = (dir.expDirs || [])[0] || null;
-    const expServes = !!(exp && exp.stopSet.has(st.name));
-    const jBase = dir.order.indexOf(state.station);
-    const jExp = expServes ? exp.order.indexOf(state.station) : -1;
-    const known = jBase >= 0 || jExp >= 0;
-    const shownDir = jBase >= 0 ? dir : (exp || dir);
-    const shownJ = jBase >= 0 ? jBase : jExp;
-    const firstDwell = known && shownJ > 0 ? stationDwell(shownDir, shownJ) : 0;
-    const a = known ? depFirst(shownDir) + (shownDir.offsets[shownJ] || 0) - firstDwell : 0;
-    const b = known ? depLast(shownDir) + (shownDir.offsets[shownJ] || 0) - firstDwell : 0;
-    const preService = known && nowMin < a && a - nowMin > 60;
-    let rows = '';
-    if (!known) {
-      rows = '<div class="empty">该方向不经本站</div>';
-    } else if (preService) {
-      rows = '<div class="empty">现在非运营时间<br>今日首班约 ' + fmtHM(a) + '</div>';
-    } else {
-      const locals = [], exps = [];
-      for (const d of [dir, exp]) {
-        if (!d) continue;
-        if (d.express && !expServes) continue;
-        const j = d.order.indexOf(state.station);
-        if (j < 0) continue;
-        let n = 0;
-        const anchor = dirAnchor(d, state.station);
-        for (const dep of depsFor(d)) {
-          const dw = dwellWith(d, dep, j);
-          const offs = offsetsOf(d, dep);
-          const at = dep + (offs[j] || 0) - dw;
-          const leave = at + dw;
-          if (leave >= nowMin - 0.05 && at >= anchor - 0.05) {
-            (d.express ? exps : locals).push({ dep, at, leave, d, j });
-            if (++n >= 3) break;
-          }
-        }
-      }
-      const arrivals = (expServes && exps.length)
-        ? locals.slice(0, 2).concat(exps.slice(0, 1)).sort((x, y) => x.at - y.at)
-        : locals.slice(0, 3);
-      if (!arrivals.length) {
-        if (state.trains.length) {
-          rows = '<div class="empty">本站末班已过<br>线上还有 ' + state.trains.length + ' 列车在跑完区间</div>';
-        } else if (nowMin < 4 * 60) {
-          rows = '<div class="empty">今日首班约 ' + fmtHM(a) + '<br>现在还没开始运营</div>';
-        } else {
-          rows = '<div class="empty">今日运营已结束<br>明日首班约 ' + fmtHM(a) + '</div>';
-        }
-      } else {
-        arrivals.forEach((x, k) => {
-          const atOrigin = x.j === 0;
-          const ref = atOrigin ? x.dep : x.at;
-          const diff = Math.max(0, ref - nowMin);
-          const totalSec = Math.round(diff * 60);
-          const mm = Math.floor(totalSec / 60), ss = totalSec % 60;
-          const here = nowMin >= x.at - 0.05 && nowMin <= x.leave + 0.05;
-          const soon = diff < 0.7;
-          const pos = trainPos(line, x.d, nowMin - x.dep, x.dep);
-          const stops = atOrigin ? 0 : ((pos.dwelling && pos.B === st) ? 0 : stopsAhead(line, x.d, state.station, pos));
-          const stopTxt = stops > 0 ? '还有 ' + stops + ' 站 · ' : '';
-          const right = (k === 0 ? stopTxt : '') + fmtHM(ref) + (atOrigin ? ' 发车' : ' 到站');
-          rows += '<div class="arrRow' + (k === 0 ? ' first' : '') + '">' +
-            '<div class="arrLeft">' +
-              (x.d.express ? '<span class="expTag">快</span>' : '') +
-              (here ? '<span class="count soon">' + (atOrigin ? '始发' : '已到站') + '</span>' :
-                soon ? '<span class="count soon">' + (atOrigin ? '即将始发' : '即将到站') + '</span>' :
-                '<span class="count">' + mm + '</span><span class="unit">分</span>' +
-                '<span class="count sec">' + String(ss).padStart(2, '0') + '</span><span class="unit">秒</span>') +
-            '</div>' +
-            '<div class="clockAt">' + right + '</div>' +
-          '</div>';
-        });
-      }
+    if (list[0].at - nowMin > 60) {
+      return '<section class="fcPanel">' + head + '<div class="fcEmpty">现在非运营时间<br>今日首班约 ' + fmtHM(list[0].at) + '</div></section>';
     }
-    let expNote = '';
-    if (exp) {
-      expNote = jExp < 0
-        ? '<div class="expNote">快车不停本站 · 停靠 ' + exp.stopNames.length + ' 站</div>'
-        : '<div class="expNote">快车停靠本站 · 全程 ' + exp.stopNames.length + ' 站</div>';
-    }
-    cards.push('<div class="dirCard" style="--c:' + line.color + '">' +
-      '<div class="dirHead"><div class="dirName"><i></i>往 ' + dir.to +
-      (exp ? '<span class="expChip">快车</span>' : '') + '</div>' +
-      '<div class="dirMeta">' + (known ? '首 ' + fmtHM(a) + ' · 末 ' + fmtHM(b) : '—') + '</div></div>' + rows + expNote + '</div>');
-  }
-  $('#dirCards').innerHTML = cards.join('');
+    const rows = list.map((x, k) => {
+      const atOrigin = x.j === 0;
+      const ref = atOrigin ? x.dep : x.at;
+      const diff = Math.max(0, ref - nowMin);
+      const totalSec = Math.round(diff * 60);
+      const mm = Math.floor(totalSec / 60);
+      const ss = totalSec % 60;
+      const here = nowMin >= x.at - 0.05 && nowMin <= x.leave + 0.05;
+      const soon = diff < 0.7;
+      const pos = trainPos(line, x.d, nowMin - x.dep, x.dep);
+      const stops = atOrigin ? 0 : ((pos.dwelling && pos.B === st) ? 0 : stopsAhead(line, x.d, state.station, pos));
+      const sub = atOrigin ? '等待发车' : (here ? '停站中' : '下站 ' + nextStopLabel(line, x.d, pos));
+      const subText = sub + (stops > 0 ? ' · 还有 ' + stops + ' 站' : '');
+      let time;
+      if (here) time = '<div class="fcTime here">' + (atOrigin ? '始发' : '已到站') + '</div>';
+      else if (soon) time = '<div class="fcTime soon">' + (atOrigin ? '即将始发' : '即将到站') + '</div>';
+      else time = '<div class="fcTime"><strong>' + mm + '</strong><span>分</span><em>' + String(ss).padStart(2, '0') + '</em><span>秒</span></div>';
+      return '<div class="fcRow' + (k === 0 ? ' first' : '') + '">' +
+        '<div class="fcMain">' +
+          '<div class="fcLabel">' + labels[k] + '</div>' +
+          '<div class="fcTo">往 ' + x.d.to + (x.d.express ? '<span class="expTag">快</span>' : '') + '</div>' +
+          '<div class="fcSub">' + subText + '</div>' +
+        '</div>' +
+        '<div class="fcRight">' + time +
+          '<div class="fcAt">' + fmtHM(ref) + (atOrigin ? ' 发车' : ' 到站') + '</div>' +
+        '</div>' +
+      '</div>';
+    }).join('');
+    return '<section class="fcPanel">' + head + rows + '</section>';
+  };
+  el.innerHTML = '<div class="fcWrap">' + line.dirs.map(renderDir).join('') + '</div>';
 }
 
 /* ---------- 主循环 ---------- */
@@ -1327,6 +1336,8 @@ function bindUI() {
     const next = state.speed === 1 ? 60 : state.speed === 60 ? 300 : 1;
     setSpeed(next);
   });
+  const themeBtn = $('#themeBtn');
+  if (themeBtn) themeBtn.addEventListener('click', cycleTheme);
   $('#aboutBtn').addEventListener('click', () => { $('#about').hidden = false; });
   $('#closeAbout').addEventListener('click', () => { $('#about').hidden = true; });
   $('#about').addEventListener('click', (e) => { if (e.target.id === 'about') $('#about').hidden = true; });
@@ -1363,7 +1374,7 @@ async function main() {
     state.data.lines.find((l) => l.code === '1') || state.data.lines[0];
   selectLine(line, wantSt);
   state.day = dayTypeOf(nowSim());
-  globalThis.__gz = { state, selectLine, selectStation, renderMap, renderPanel, nowSim, tick, trainPos, dwellFor, depsFor, activeTrains, stationDwell, originDwellFor, dirShift, dirAnchor, remoteFor, refreshRemote, nextArrivalsAt, applyCalibration, clearCalibration, renderCalib, todayKeyShanghai, dwellWith, ensureExp, offsetsOf, dwellBase };
+  globalThis.__gz = { state, selectLine, selectStation, renderMap, renderPanel, nowSim, tick, trainPos, dwellFor, depsFor, activeTrains, stationDwell, originDwellFor, dirShift, dirAnchor, remoteFor, refreshRemote, nextArrivalsAt, applyCalibration, clearCalibration, renderCalib, todayKeyShanghai, dwellWith, ensureExp, offsetsOf, dwellBase, lineBadgeHTML, applyTheme, cycleTheme };
   tick(true);
   setInterval(() => tick(false), 250);
   if (syncEnabled()) {
@@ -1381,6 +1392,7 @@ async function main() {
   // 手机上把地址栏 hash 同步为可分享状态
 }
 
+initTheme();
 main().catch((e) => {
   document.body.innerHTML = '<pre style="color:#f88;padding:20px;white-space:pre-wrap">加载失败：' + (e && e.message) + '</pre>';
 });

@@ -1,4 +1,4 @@
-/* 共享校正客户端：只负责和 Cloudflare Worker 通信。
+/* 共享校正客户端：只负责和 Cloudflare Pages 的 /api 通信。
    页面在没配置 GZ_SYNC.url 时完全走本机逻辑。 */
 (function () {
   'use strict';
