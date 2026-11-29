@@ -18,7 +18,7 @@
   } catch (e) {}
 })();
 </script>
-<link rel="stylesheet" href="style.css?v=20261130d">
+<link rel="stylesheet" href="style.css?v=20261130g">
 </head>
 <body>
 <header class="top">
@@ -37,7 +37,9 @@
       <div id="clock">--:--:--</div>
       <div id="dayType" class="sub">--</div>
     </div>
-    <button id="speedBtn" class="ghostBtn" title="加速演示">1×</button>
+    <button class="ghostBtn deskOnly" data-tool="time" title="自定义时刻回放或预测">时刻</button>
+    <button class="ghostBtn deskOnly" data-tool="net" title="广州地铁线网示意图">线网</button>
+    <button id="speedBtn" class="ghostBtn" title="倍速设置">1×</button>
     <button id="themeBtn" class="ghostBtn themeBtn" title="颜色模式：跟随系统" aria-label="颜色模式">跟随</button>
     <button id="aboutBtn" class="ghostBtn round" title="数据说明">i</button>
   </div>
@@ -50,6 +52,12 @@
   <span>18 / 14 / 21 号线含快车</span>
   <span class="sep">·</span>
   <span id="dataVer">时刻表 --</span>
+</div>
+
+<div class="mobileBar">
+  <label class="mbLine"><span>线路</span><select id="lineSelect" aria-label="选择线路"></select></label>
+  <button class="ghostBtn" data-tool="net">线网图</button>
+  <button class="ghostBtn" data-tool="time">时刻</button>
 </div>
 
 <div class="shell">
@@ -118,9 +126,13 @@
     <h2>这是什么</h2>
     <p>把几个广州地铁相关开源项目合在一起：用公开的首末班、发车间隔、区间运行时分和线路几何，按运行图推演<strong>每一列车此刻大概在哪</strong>，并算出<strong>每个站下一班还有多久</strong>。</p>
     <h2>界面怎么显示</h2>
-    <p>浅色是白底、红色分隔线，深色是黑底、一条细白线；右上角按钮可以切换跟随系统 / 浅色 / 深色。左上角标志在深色下自动换成白字版，红色双拱保留；线路只用官方纯色，线路徽标放在地图左上角，支线沿用所属线路的徽标（如 3 号线北延段用 3 号线）。桌面线路切换在左侧，手机在底部横向滑动。</p>
+    <p>浅色是白底、红色分隔线，深色是黑底、一条细白线；右上角按钮可以切换跟随系统 / 浅色 / 深色。左上角标志在深色下自动换成白字版，红色双拱保留；线路只用官方纯色，线路徽标放在地图左上角，支线沿用所属线路的徽标（如 3 号线北延段用 3 号线）。桌面线路切换在左侧，手机用页面上方的“线路”下拉框。</p>
     <h2>颜色模式怎么切</h2>
     <p>右上角“跟随 / 浅色 / 深色”按钮循环切换，选择保存在本机，下次打开仍然生效。选“跟随”时，系统切换深浅色会自动跟着变；手动选浅色或深色后，不再跟随系统。</p>
+    <h2>线网图怎么看</h2>
+    <p>点右上角“线网”，或手机页面上方线路栏右侧的“线网图”，打开广州地铁官网的线网示意图。图里包含地铁、有轨、广佛和佛山线路；双指缩放、拖动查看，双击或点“复位”回到整图。它是官方原图预览，不是本页按时刻推演出来的线路图。</p>
+    <h2>倍速和时刻怎么用</h2>
+    <p>点时间旁边的“1×”可以选 1×、60×、300×、600×，也可以填任意倍数。点“时刻”可以跳到今天任意时间：早于现在是回放，晚于现在是预测；“回到现在”恢复真实时间并回到 1×。时刻只改当天时间，工作日和周末仍按今天判断，所以不要拿它当跨日期时刻表。</p>
     <h2>为什么不是实时</h2>
     <p>广州地铁没有公开的车辆位置或 GTFS-RT 接口。官方仅在微信小程序里试点过“计划到站”，接口也已封禁。所以这里只能做到“运行图推演”，误差主要来自临时调度、加开、越行和晚点。</p>
     <h2>位置怎么算</h2>
@@ -147,13 +159,74 @@
       <li><b>ZZHTool/gz-metro-simulator</b> — 广州线网站序与报站资料</li>
       <li><b>yqyoyo21/metro</b> — 单文件时刻表推演思路与 18 号线快车时刻</li>
       <li><b>广州地铁官方快车时刻表</b> — 14 / 21 号线快车停站与班次</li>
+      <li><b><a href="https://cs.gzmtr.com/ckfw/xlu_2020/202607/W020260730790807544115.png" target="_blank" rel="noopener">广州地铁官网线网示意图</a></b> — “线网”里预览的官方线网图</li>
     </ul>
-    <p class="fine">本页只做演示，不用于出行决策。广州地铁标志仅用于识别，本页与广州地铁官方无关。数据版本见左下角。</p>
+    <p class="fine">本页只做演示，不用于出行决策。广州地铁标志与线网示意图仅用于识别和预览，版权归广州地铁所有，本页与广州地铁官方无关。数据版本见左下角。</p>
+  </div>
+</div>
+
+<div id="speedModal" class="modal" hidden>
+  <div class="modalCard smallModal">
+    <button id="speedClose" class="ghostBtn round close" title="关闭">×</button>
+    <h2>倍速</h2>
+    <p class="modalNote">1× 是一秒走一秒；60× 是一分钟走一小时；300× 是一分钟走五小时。也可以填任意倍数，最大 3600×。回到真实时间请用“时刻 → 回到现在”。</p>
+    <div class="presetRow">
+      <button class="ghostBtn" data-speed="1">1×</button>
+      <button class="ghostBtn" data-speed="60">60×</button>
+      <button class="ghostBtn" data-speed="300">300×</button>
+      <button class="ghostBtn" data-speed="600">600×</button>
+    </div>
+    <div class="fieldRow">
+      <label for="speedInput">自定义倍数</label>
+      <input id="speedInput" type="number" min="0.5" max="3600" step="0.5" inputmode="decimal" value="1">
+      <span>×</span>
+    </div>
+    <div class="modalActions"><button id="speedApply" class="primaryBtn" type="button">应用</button></div>
+  </div>
+</div>
+
+<div id="timeModal" class="modal" hidden>
+  <div class="modalCard smallModal">
+    <button id="timeClose" class="ghostBtn round close" title="关闭">×</button>
+    <h2>自定义时刻</h2>
+    <p class="modalNote">选一个时刻，按当天运行图重算列车位置和到站预报。早于现在是回放，晚于现在是预测；不是实时数据。</p>
+    <div class="fieldRow">
+      <label for="timeInput">时刻</label>
+      <input id="timeInput" type="time" step="60">
+    </div>
+    <div class="presetRow">
+      <button class="ghostBtn" data-time="06:00">06:00</button>
+      <button class="ghostBtn" data-time="08:00">08:00</button>
+      <button class="ghostBtn" data-time="12:00">12:00</button>
+      <button class="ghostBtn" data-time="18:00">18:00</button>
+      <button class="ghostBtn" data-time="23:30">23:30</button>
+    </div>
+    <p id="timeHint" class="modalNote">当前是真实时间。</p>
+    <div class="modalActions">
+      <button id="timeApply" class="primaryBtn" type="button">跳到该时刻</button>
+      <button id="timeNow" class="ghostBtn" type="button">回到现在</button>
+    </div>
+  </div>
+</div>
+
+<div id="netModal" class="modal netModal" hidden>
+  <div class="netCard">
+    <div class="netHead">
+      <div class="netTitle"><b>广州地铁线网示意图</b><span>双指缩放 · 拖动 · 双击复位</span></div>
+      <div class="netTools">
+        <button id="netZoomOut" class="ghostBtn round" title="缩小">−</button>
+        <button id="netZoomIn" class="ghostBtn round" title="放大">+</button>
+        <button id="netReset" class="ghostBtn" title="复位">复位</button>
+        <button id="netClose" class="ghostBtn round" title="关闭">×</button>
+      </div>
+    </div>
+    <div id="netViewport" class="netViewport"><img id="netImg" src="network-map.webp?v=20261130g" alt="广州地铁线网示意图" loading="lazy" decoding="async"></div>
+    <div class="netFoot">图片来源：广州地铁官网 · <a href="https://cs.gzmtr.com/ckfw/xlu_2020/202607/W020260730790807544115.png" target="_blank" rel="noopener">查看 5800×5800 原图</a> · 页面显示 5800×5800 高质量压缩版</div>
   </div>
 </div>
 
 <script src="sync-config.js"></script>
 <script src="sync.js"></script>
-<script src="app.js?v=20261130d"></script>
+<script src="app.js?v=20261130g"></script>
 </body>
 </html>

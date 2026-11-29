@@ -33,6 +33,7 @@ const state = {
   speed: 1,
   baseReal: 0,
   baseSim: 0,
+  timeOverride: false,
   day: 'weekday',
   calib: null,
   remote: null,
@@ -58,19 +59,56 @@ function fmtClock(d) {
   return [d.getHours(), d.getMinutes(), d.getSeconds()].map((x) => String(x).padStart(2, '0')).join(':');
 }
 function nowSim() {
-  if (state.speed === 1) return new Date();
+  if (!state.timeOverride && state.speed === 1) return new Date();
   return new Date(state.baseSim + (Date.now() - state.baseReal) * state.speed);
 }
 function simMinutes(d) { return d.getHours() * 60 + d.getMinutes() + d.getSeconds() / 60; }
+function fmtSpeed(s) { return Number.isInteger(s) ? String(s) : String(Math.round(s * 10) / 10); }
 function setSpeed(s) {
+  s = Number(s);
+  if (!Number.isFinite(s) || s <= 0) return false;
+  s = clamp(s, 0.5, 3600);
   const cur = nowSim();
   state.baseSim = cur.getTime();
   state.baseReal = Date.now();
   state.speed = s;
   const b = $('#speedBtn');
-  b.textContent = s + '×';
-  b.classList.toggle('active', s !== 1);
+  if (b) {
+    b.textContent = fmtSpeed(s) + '×';
+    b.classList.toggle('active', s !== 1);
+    b.title = '倍速 ' + fmtSpeed(s) + '×（点击自定义）';
+  }
   tick(true);
+  return true;
+}
+function currentTimeInput() {
+  const n = nowSim();
+  return String(n.getHours()).padStart(2, '0') + ':' + String(n.getMinutes()).padStart(2, '0');
+}
+function jumpToTime(value) {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(value || ''));
+  if (!m) return false;
+  const h = Number(m[1]), mi = Number(m[2]);
+  if (h > 23 || mi > 59) return false;
+  const real = new Date();
+  const t = new Date(real.getFullYear(), real.getMonth(), real.getDate(), h, mi, 0, 0);
+  state.timeOverride = true;
+  state.baseSim = t.getTime();
+  state.baseReal = Date.now();
+  state.day = dayTypeOf(t);
+  depCache.clear();
+  state.lastPanelSec = -1;
+  tick(true);
+  return true;
+}
+function resetToNow() {
+  state.timeOverride = false;
+  state.baseSim = Date.now();
+  state.baseReal = Date.now();
+  state.day = dayTypeOf(new Date());
+  depCache.clear();
+  state.lastPanelSec = -1;
+  setSpeed(1);
 }
 function dayTypeOf(d) { const w = d.getDay(); return w === 0 || w === 6 ? 'weekend' : 'weekday'; }
 function themeMedia() {
@@ -844,6 +882,7 @@ function lineRailCode(line) {
   if (line.name.includes('二沙岛')) return '12东';
   if (line.code === 'THZ1') return '海珠';
   if (line.code === 'THP1') return '黄埔1';
+  if (line.code === 'THP2') return '黄埔2';
   if (line.code === 'TNH1') return '南海1';
   if (line.code === 'F2') return '佛2';
   if (line.code === 'F3') return '佛3';
@@ -876,6 +915,16 @@ function buildLineBar() {
   const bar = $('#lineBar');
   bar.innerHTML = '';
   const lines = [...state.data.lines].sort(lineSort);
+  const sel = $('#lineSelect');
+  if (sel) {
+    sel.innerHTML = '';
+    for (const line of lines) {
+      const o = document.createElement('option');
+      o.value = line.name;
+      o.textContent = line.name;
+      sel.appendChild(o);
+    }
+  }
   for (const line of lines) {
     const b = document.createElement('button');
     b.className = 'railLine';
@@ -914,6 +963,8 @@ function selectLine(line, preferName) {
   state.tip = null;
   $('#trainTip').hidden = true;
   document.querySelectorAll('.railLine').forEach((c) => c.classList.toggle('active', c.dataset.key === line.name));
+  const lineSel = $('#lineSelect');
+  if (lineSel) lineSel.value = line.name;
   const sel = $('#stSelect');
   sel.innerHTML = line.stations.map((s, i) => '<option value="' + i + '">' + s.name + (s.hc && s.hc.length ? ' · 换乘' : '') + '</option>').join('');
   sel.value = String(state.station);
@@ -1260,9 +1311,12 @@ function tick(force) {
   if (day !== state.day) {
     state.day = day;
     depCache.clear();
-    $('#dayType').textContent = (day === 'weekend' ? '周末图' : '工作日图') + ' · ' + ['周日','周一','周二','周三','周四','周五','周六'][now.getDay()];
   }
-  $('#clock').textContent = fmtClock(now) + (state.speed !== 1 ? ' ×' + state.speed : '');
+  const simMode = state.timeOverride ? (now.getTime() < Date.now() ? '回放' : '预测') : '';
+  $('#dayType').textContent = (day === 'weekend' ? '周末图' : '工作日图') + ' · ' +
+    ['周日','周一','周二','周三','周四','周五','周六'][now.getDay()] + (simMode ? ' · ' + simMode : '');
+  $('#clock').textContent = fmtClock(now) + (state.speed !== 1 ? ' ×' + fmtSpeed(state.speed) : '');
+  $('#clock').title = simMode ? simMode + '中：' + fmtClock(now) + '。点“时刻”可回到现在。' : '';
   updateTrains(now);
   const sec = Math.floor(now.getTime() / 1000);
   if (force || sec !== state.lastPanelSec) {
@@ -1330,17 +1384,147 @@ function zoomAt(px, py, z) {
   applyView();
 }
 
+
+/* ---------- 弹窗 ---------- */
+let netReset = () => {};
+function syncModalLock() {
+  const any = [...document.querySelectorAll('.modal')].some((m) => !m.hidden);
+  document.body.classList.toggle('locked', any);
+}
+function showModal(sel) {
+  const m = $(sel);
+  if (!m) return;
+  m.hidden = false;
+  syncModalLock();
+}
+function hideModal(sel) {
+  const m = $(sel);
+  if (!m) return;
+  m.hidden = true;
+  syncModalLock();
+}
+function hideAllModals() {
+  ['#about', '#speedModal', '#timeModal', '#netModal'].forEach((id) => {
+    const m = $(id);
+    if (m) m.hidden = true;
+  });
+  syncModalLock();
+}
+function openSpeedModal() {
+  const inp = $('#speedInput');
+  if (inp) inp.value = fmtSpeed(state.speed);
+  showModal('#speedModal');
+}
+function openTimeModal() {
+  const inp = $('#timeInput');
+  if (inp) inp.value = currentTimeInput();
+  const hint = $('#timeHint');
+  if (hint) {
+    hint.textContent = state.timeOverride
+      ? '当前是' + (nowSim().getTime() < Date.now() ? '回放' : '预测') + '：' + currentTimeInput() + '。'
+      : '当前是真实时间。';
+  }
+  showModal('#timeModal');
+}
+function openNetModal() {
+  showModal('#netModal');
+  netReset();
+}
+function bindNetView() {
+  const vp = $('#netViewport'), img = $('#netImg');
+  if (!vp || !img) return;
+  const view = { z: 1, x: 0, y: 0 };
+  let base = 0;
+  const measure = () => {
+    const r = vp.getBoundingClientRect();
+    base = Math.max(1, Math.min(r.width, r.height));
+  };
+  const apply = () => {
+    if (!base) measure();
+    const size = base * view.z;
+    img.style.width = size + 'px';
+    img.style.height = size + 'px';
+    img.style.transform = 'translate(-50%,-50%) translate(' + view.x + 'px,' + view.y + 'px)';
+  };
+  const pointers = new Map();
+  let drag = null, pinch = null;
+  const reset = () => {
+    measure();
+    view.z = 1; view.x = 0; view.y = 0;
+    apply();
+    netReset = reset;
+  };
+  netReset = reset;
+  const zoom = (px, py, z) => {
+    z = clamp(z, 0.8, 8);
+    const r = vp.getBoundingClientRect();
+    const cx = px - r.left - r.width / 2;
+    const cy = py - r.top - r.height / 2;
+    const qx = (cx - view.x) / view.z;
+    const qy = (cy - view.y) / view.z;
+    view.z = z;
+    view.x = cx - qx * z;
+    view.y = cy - qy * z;
+    apply();
+  };
+  const zoomCenter = (z) => {
+    const r = vp.getBoundingClientRect();
+    zoom(r.left + r.width / 2, r.top + r.height / 2, view.z * z);
+  };
+  vp.addEventListener('pointerdown', (e) => {
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    vp.setPointerCapture(e.pointerId);
+    if (pointers.size === 1) drag = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y };
+    if (pointers.size === 2) {
+      const [a, b] = [...pointers.values()];
+      pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), z: view.z };
+      drag = null;
+    }
+  });
+  vp.addEventListener('pointermove', (e) => {
+    if (!pointers.has(e.pointerId)) return;
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.size === 2 && pinch) {
+      const [a, b] = [...pointers.values()];
+      const d = Math.hypot(a.x - b.x, a.y - b.y);
+      const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+      zoom(mx, my, pinch.z * d / (pinch.d || 1));
+      return;
+    }
+    if (drag) {
+      view.x = drag.vx + e.clientX - drag.x;
+      view.y = drag.vy + e.clientY - drag.y;
+      apply();
+    }
+  });
+  const up = (e) => {
+    pointers.delete(e.pointerId);
+    if (pointers.size < 2) pinch = null;
+    if (pointers.size === 0) drag = null;
+  };
+  vp.addEventListener('pointerup', up);
+  vp.addEventListener('pointercancel', up);
+  vp.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    zoom(e.clientX, e.clientY, view.z * Math.exp(-e.deltaY * 0.0012));
+  }, { passive: false });
+  vp.addEventListener('dblclick', reset);
+  if (window.addEventListener) window.addEventListener('resize', () => { measure(); apply(); });
+  const zin = $('#netZoomIn'), zout = $('#netZoomOut'), nreset = $('#netReset'), nclose = $('#netClose');
+  if (zin) zin.addEventListener('click', () => zoomCenter(1.3));
+  if (zout) zout.addEventListener('click', () => zoomCenter(1 / 1.3));
+  if (nreset) nreset.addEventListener('click', reset);
+  if (nclose) nclose.addEventListener('click', () => hideModal('#netModal'));
+}
+
 /* ---------- 事件 ---------- */
 function bindUI() {
-  $('#speedBtn').addEventListener('click', () => {
-    const next = state.speed === 1 ? 60 : state.speed === 60 ? 300 : 1;
-    setSpeed(next);
-  });
+  $('#speedBtn').addEventListener('click', openSpeedModal);
   const themeBtn = $('#themeBtn');
   if (themeBtn) themeBtn.addEventListener('click', cycleTheme);
-  $('#aboutBtn').addEventListener('click', () => { $('#about').hidden = false; });
-  $('#closeAbout').addEventListener('click', () => { $('#about').hidden = true; });
-  $('#about').addEventListener('click', (e) => { if (e.target.id === 'about') $('#about').hidden = true; });
+  $('#aboutBtn').addEventListener('click', () => showModal('#about'));
+  $('#closeAbout').addEventListener('click', () => hideModal('#about'));
+  $('#about').addEventListener('click', (e) => { if (e.target.id === 'about') hideModal('#about'); });
   $('#stSelect').addEventListener('change', (e) => selectStation(Number(e.target.value)));
   $('#prevSt').addEventListener('click', () => selectStation((state.station - 1 + state.line.stations.length) % state.line.stations.length));
   $('#nextSt').addEventListener('click', () => selectStation((state.station + 1) % state.line.stations.length));
@@ -1351,6 +1535,67 @@ function bindUI() {
   if (calibEta) calibEta.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); calibrationFromUI(); } });
   const calibReset = $('#calibReset');
   if (calibReset) calibReset.addEventListener('click', clearCalibration);
+
+  document.querySelectorAll('[data-tool]').forEach((b) => {
+    b.addEventListener('click', () => {
+      if (b.dataset.tool === 'net') openNetModal();
+      else if (b.dataset.tool === 'time') openTimeModal();
+    });
+  });
+  const lineSel = $('#lineSelect');
+  if (lineSel) lineSel.addEventListener('change', (e) => {
+    const line = state.data.lines.find((l) => l.name === e.target.value);
+    if (line) selectLine(line);
+  });
+
+  const speedApply = $('#speedApply');
+  if (speedApply) speedApply.addEventListener('click', () => {
+    const inp = $('#speedInput');
+    const v = parseFloat(inp ? inp.value : '');
+    if (setSpeed(v)) hideModal('#speedModal');
+    else if (inp) inp.value = fmtSpeed(state.speed);
+  });
+  document.querySelectorAll('[data-speed]').forEach((b) => {
+    b.addEventListener('click', () => {
+      if (setSpeed(Number(b.dataset.speed))) hideModal('#speedModal');
+    });
+  });
+  const speedInput = $('#speedInput');
+  if (speedInput) speedInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); if (speedApply) speedApply.click(); }
+  });
+  const speedClose = $('#speedClose');
+  if (speedClose) speedClose.addEventListener('click', () => hideModal('#speedModal'));
+
+  const timeApply = $('#timeApply');
+  if (timeApply) timeApply.addEventListener('click', () => {
+    const inp = $('#timeInput');
+    if (jumpToTime(inp ? inp.value : '')) hideModal('#timeModal');
+    else {
+      const hint = $('#timeHint');
+      if (hint) hint.textContent = '时间格式应为 HH:MM，例如 08:30。';
+    }
+  });
+  document.querySelectorAll('[data-time]').forEach((b) => {
+    b.addEventListener('click', () => {
+      if (jumpToTime(b.dataset.time)) hideModal('#timeModal');
+    });
+  });
+  const timeInput = $('#timeInput');
+  if (timeInput) timeInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); if (timeApply) timeApply.click(); }
+  });
+  const timeNow = $('#timeNow');
+  if (timeNow) timeNow.addEventListener('click', () => { resetToNow(); hideModal('#timeModal'); });
+  const timeClose = $('#timeClose');
+  if (timeClose) timeClose.addEventListener('click', () => hideModal('#timeModal'));
+
+  ['#speedModal', '#timeModal', '#netModal'].forEach((id) => {
+    const m = $(id);
+    if (m) m.addEventListener('click', (e) => { if (e.target === m) hideModal(id); });
+  });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideAllModals(); });
+  bindNetView();
 }
 
 /* ---------- 启动 ---------- */
@@ -1374,7 +1619,7 @@ async function main() {
     state.data.lines.find((l) => l.code === '1') || state.data.lines[0];
   selectLine(line, wantSt);
   state.day = dayTypeOf(nowSim());
-  globalThis.__gz = { state, selectLine, selectStation, renderMap, renderPanel, nowSim, tick, trainPos, dwellFor, depsFor, activeTrains, stationDwell, originDwellFor, dirShift, dirAnchor, remoteFor, refreshRemote, nextArrivalsAt, applyCalibration, clearCalibration, renderCalib, todayKeyShanghai, dwellWith, ensureExp, offsetsOf, dwellBase, lineBadgeHTML, applyTheme, cycleTheme };
+  globalThis.__gz = { state, selectLine, selectStation, renderMap, renderPanel, nowSim, tick, trainPos, dwellFor, depsFor, activeTrains, stationDwell, originDwellFor, dirShift, dirAnchor, remoteFor, refreshRemote, nextArrivalsAt, applyCalibration, clearCalibration, renderCalib, todayKeyShanghai, dwellWith, ensureExp, offsetsOf, dwellBase, lineBadgeHTML, applyTheme, cycleTheme, jumpToTime, resetToNow, currentTimeInput, setSpeed, showModal, hideModal, hideAllModals, openSpeedModal, openTimeModal, openNetModal };
   tick(true);
   setInterval(() => tick(false), 250);
   if (syncEnabled()) {
