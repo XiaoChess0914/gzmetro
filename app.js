@@ -211,7 +211,7 @@ function ensureRemote() {
 }
 function remoteFor(dir) {
   if (!dir || !state.line || !state.remote) return null;
-  if (state.remote.date !== todayKeyShanghai() || state.remote.lineId !== String(state.line.id)) return null;
+  if (state.remote.lineId !== String(state.line.id)) return null;
   const it = state.remote.dirs && state.remote.dirs[dirKey(dir)];
   return it && Number(it.count) > 0 && Number.isFinite(Number(it.shift)) ? it : null;
 }
@@ -230,10 +230,62 @@ function dirAnchor(dir, stationIdx) {
   return it.anchor;
 }
 
+/* 普通车按发车间隔生成，快车按公开时刻表插入；两套数据没有共同的运行图约束。
+   同一方向、同一停靠站的到站时间如果贴得太近，就把普通车整体前后挪开，
+   快车时刻保持不动（公开时刻更可信）。只影响普通车，最多挪 2 分钟。 */
+const MIN_EXPRESS_GAP = 2.0;
+function spaceLocalDeps(dir, deps) {
+  if (dir.express || !dir.expDirs || !dir.expDirs.length || !state.line) return deps;
+  const exps = [];
+  for (const ed of dir.expDirs) {
+    const list = ed.depsExplicit
+      ? (ed.depsExplicit[state.day] || ed.depsExplicit.weekday || [])
+      : [];
+    for (const dep of list) exps.push({ ed, dep });
+  }
+  if (!exps.length) return deps;
+  const shared = [];
+  for (let j = 1; j < dir.order.length; j++) {
+    const st = state.line.stations[dir.order[j]];
+    if (!st) continue;
+    const hits = [];
+    for (const ed of dir.expDirs) {
+      if (!ed.stopSet.has(st.name)) continue;
+      const k = ed.order.indexOf(dir.order[j]);
+      if (k >= 0) hits.push({ ed, k });
+    }
+    if (hits.length) shared.push({ j, hits });
+  }
+  if (!shared.length) return deps;
+  return deps.map((dep0) => {
+    let dep = dep0;
+    for (let pass = 0; pass < 6; pass++) {
+      let moved = false;
+      for (const x of exps) {
+        for (const cell of shared) {
+          const hit = cell.hits.find((h) => h.ed === x.ed);
+          if (!hit) continue;
+          const a = dep + dir.offsets[cell.j] - dwellBase(dir, cell.j);
+          const b = x.dep + x.ed.offsets[hit.k] - dwellBase(x.ed, hit.k);
+          const diff = a - b;
+          if (Math.abs(diff) < MIN_EXPRESS_GAP - 1e-6) {
+            dep += diff < 0 ? -(MIN_EXPRESS_GAP - Math.abs(diff)) : (MIN_EXPRESS_GAP - Math.abs(diff));
+            moved = true;
+            break;
+          }
+        }
+        if (moved) break;
+      }
+      if (!moved) break;
+    }
+    return dep;
+  });
+}
+
 function depsFor(dir, opts = {}) {
   const base = !!(opts && opts.base);
   const shift = base ? 0 : dirShift(dir);
-  const key = (dir.express ? 'E|' : 'L|') + state.line.id + '|' + dir.to + '|' + state.day + '|S' + shift.toFixed(3);
+  const key = (dir.express ? 'E|' : 'L|') + state.line.id + '|' + (dir.tt ? 'T' + dir.tripNo + '|' : '') + dir.to + '|' + state.day + '|S' + shift.toFixed(3);
   if (depCache.has(key)) return depCache.get(key);
   if (dir.depsExplicit) {
     let out = (dir.depsExplicit[state.day] || dir.depsExplicit.weekday || []).slice();
@@ -248,12 +300,19 @@ function depsFor(dir, opts = {}) {
     out.push(t + shift);
     t += headwayAt(segs, t);
   }
-  depCache.set(key, out);
-  return out;
+  const spaced = spaceLocalDeps(dir, out).sort((a, b) => a - b);
+  depCache.set(key, spaced);
+  return spaced;
 }
 
-function depFirst(dir) { return dir.first + dirShift(dir); }
-function depLast(dir) { return dir.last + dirShift(dir); }
+function depFirst(dir) {
+  if (ttUsable(dir)) return Math.min(...dir.ttTrips.map((t) => t.first)) + dirShift(dir);
+  return dir.first + dirShift(dir);
+}
+function depLast(dir) {
+  if (ttUsable(dir)) return Math.max(...dir.ttTrips.map((t) => t.first)) + dirShift(dir);
+  return dir.last + dirShift(dir);
+}
 
 /* ---------- 实际校正 ---------- */
 function calibRecord() {
@@ -266,35 +325,52 @@ function calibRecord() {
   return rec;
 }
 
+function collectArrivals(d, stationIdx, nowMin, limit, base, only) {
+  const line = state.line;
+  const st = line && line.stations[stationIdx];
+  if (!st || !d) return [];
+  if (only === 'express' && !d.express) return [];
+  if (only === 'local' && d.express) return [];
+  if (d.express && !d.stopSet.has(st.name)) return [];
+  const j = d.order.indexOf(stationIdx);
+  if (j < 0) return [];
+  const anchor = base ? -Infinity : dirAnchor(d, stationIdx);
+  const out = [];
+  let n = 0;
+  for (const dep of depsFor(d, base ? { base: true } : {})) {
+    const dw = dwellWith(d, dep, j, base);
+    const offs = offsetsOf(d, dep, base);
+    const at = dep + (offs[j] || 0) - dw;
+    const leave = at + dw;
+    if (leave >= nowMin - 0.05 && at >= anchor - 0.05) {
+      out.push({ dep, at, leave, d, j, dw });
+      if (++n >= limit) break;
+    }
+  }
+  return out;
+}
+
 function nextArrivalsAt(dir, stationIdx, nowMin, limit = 3, opts = {}) {
   const line = state.line;
   if (!line || !dir) return [];
   const st = line.stations[stationIdx];
   if (!st) return [];
   const base = !!(opts && opts.base);
-  const out = [];
   const only = opts && opts.only;
-  const variants = [dir].concat(dir.expDirs || []).filter((d) => {
-    if (only === 'express') return !!d.express;
-    if (only === 'local') return !d.express;
-    return true;
-  });
-  for (const d of variants) {
-    if (d.express && !d.stopSet.has(st.name)) continue;
-    const j = d.order.indexOf(stationIdx);
-    if (j < 0) continue;
-    const anchor = base ? -Infinity : dirAnchor(d, stationIdx);
-    let n = 0;
-    for (const dep of depsFor(d, base ? { base: true } : {})) {
-      const dw = dwellWith(d, dep, j, base);
-      const offs = offsetsOf(d, dep, base);
-      const at = dep + (offs[j] || 0) - dw;
-      const leave = at + dw;
-      if (leave >= nowMin - 0.05 && at >= anchor - 0.05) {
-        out.push({ dep, at, leave, d, j, dw });
-        if (++n >= limit) break;
-      }
+  const out = [];
+  if (ttUsable(dir)) {
+    for (const trip of dir.ttTrips) {
+      if (only === 'express' && !trip.express) continue;
+      if (only === 'local' && trip.express) continue;
+      out.push(...collectArrivals(trip, stationIdx, nowMin, limit, base, only));
     }
+  } else {
+    const variants = [dir].concat(dir.expDirs || []).filter((d) => {
+      if (only === 'express') return !!d.express;
+      if (only === 'local') return !d.express;
+      return true;
+    });
+    for (const d of variants) out.push(...collectArrivals(d, stationIdx, nowMin, limit, base, only));
   }
   out.sort((a, b) => a.at - b.at);
   return out.slice(0, limit);
@@ -307,7 +383,7 @@ function calibrationInput(dirIndex, actualMin, stationIdx, isExpress) {
   if (!dir) return { ok: false, error: '方向无效' };
   const st = line.stations[stationIdx];
   if (!st) return { ok: false, error: '站点无效' };
-  const targetDir = isExpress ? (dir.expDirs || [])[0] : dir;
+  const targetDir = isExpress ? ttDirForCalib(dir, true) : dir;
   if (isExpress && !targetDir) return { ok: false, error: '本方向没有快车' };
   if (isExpress && !targetDir.stopSet.has(st.name)) return { ok: false, error: '快车不停本站，不能按快车校正' };
   const actual = Math.round(Number(actualMin) * 10) / 10;
@@ -431,7 +507,7 @@ async function refreshRemote() {
   const date = todayKeyShanghai();
   const keys = [];
   for (const d of line.dirs) {
-    for (const v of [d].concat(d.expDirs || [])) {
+    for (const v of calibVariants(d)) {
       const k = dirKey(v);
       if (!keys.includes(k)) keys.push(k);
     }
@@ -484,8 +560,7 @@ function renderCalib() {
 
   const variants = [];
   for (const d of line.dirs) {
-    variants.push(d);
-    for (const e of d.expDirs || []) variants.push(e);
+    for (const v of calibVariants(d)) if (!variants.includes(v)) variants.push(v);
   }
   const label = (d) => '往' + d.to + (d.express ? ' 快' : '');
 
@@ -633,6 +708,88 @@ function attachExpress(data, doc) {
   }
 }
 
+/* ---------- 实际运行图（qgmzmy 2025-10-29 抓取） ---------- */
+function ttUsable(dir) {
+  return state.day === 'weekday' && !!dir && !!dir.ttTrips && dir.ttTrips.length > 0;
+}
+
+function makeTripDir(line, baseDir, t) {
+  const order = (t.k || []).slice();
+  const offsets = (t.o || []).map((s) => s / 60);
+  const dwells = (t.w || []).map((s) => s / 60);
+  if (order.length < 2 || order.length !== offsets.length || order.length !== dwells.length) return null;
+  if (!Number.isFinite(t.dep)) return null;
+  for (let i = 1; i < offsets.length; i++) if (!(offsets[i] > offsets[i - 1])) return null;
+  const lastSt = line.stations[order[order.length - 1]];
+  if (!lastSt) return null;
+  return {
+    to: lastSt.name,
+    baseTo: baseDir.to,
+    express: !!t.express,
+    order,
+    offsets,
+    dwells,
+    total: offsets[offsets.length - 1],
+    first: t.dep,
+    last: t.dep,
+    hw: baseDir.hw,
+    depsExplicit: { weekday: [t.dep], weekend: [t.dep] },
+    stopSet: new Set(order.map((i) => line.stations[i].name)),
+    stopNames: order.map((i) => line.stations[i].name),
+    tripNo: String(t.no || ''),
+    tt: true,
+  };
+}
+
+function attachTimetable(data, doc) {
+  if (!doc || !doc.lines) return;
+  const date = doc.date || '';
+  let any = false;
+  for (const line of data.lines) {
+    const spec = doc.lines[line.name];
+    if (!spec || !spec.dirs) continue;
+    let lineAny = false;
+    for (const dir of line.dirs) {
+      const sd = spec.dirs[dir.to];
+      if (!sd || !sd.trips || !sd.trips.length) continue;
+      const trips = sd.trips.map((t) => makeTripDir(line, dir, t)).filter(Boolean);
+      if (!trips.length) continue;
+      dir.ttTrips = trips;
+      const exps = trips.filter((t) => t.express);
+      if (exps.length) {
+        const rep = exps[0];
+        dir.ttExp = Object.assign({}, rep, {
+          ttTrips: exps,
+          baseTo: dir.to,
+          to: rep.to,
+          stopSet: new Set(rep.order.map((i) => line.stations[i].name)),
+          stopNames: rep.order.map((i) => line.stations[i].name),
+          depsExplicit: { weekday: exps.map((t) => t.first), weekend: exps.map((t) => t.first) },
+        });
+      }
+      lineAny = true;
+    }
+    if (lineAny) { line.ttInfo = { date, source: doc.source || '' }; any = true; }
+  }
+  if (any) data.ttInfo = { date, source: doc.source || '' };
+}
+
+function ttDirForCalib(dir, isExpress) {
+  if (!dir) return null;
+  if (isExpress) return ttUsable(dir) ? dir.ttExp : ((dir.expDirs || [])[0] || null);
+  return dir;
+}
+
+function calibVariants(dir) {
+  const out = [dir];
+  if (ttUsable(dir)) {
+    if (dir.ttExp) out.push(dir.ttExp);
+  } else {
+    for (const e of dir.expDirs || []) out.push(e);
+  }
+  return out;
+}
+
 /* ---------- 几何 ---------- */
 function prepGeometry(line) {
   const pts = line.route;
@@ -657,6 +814,7 @@ function prepGeometry(line) {
 /* 每个停靠站停留约 20–25 秒；快车在跳停站不停 */
 function dwellFor(dir, i) {
   if (!dir || i <= 0 || i >= dir.offsets.length) return 0;
+  if (dir.dwells && Number.isFinite(dir.dwells[i])) return dir.dwells[i];
   const gap = dir.offsets[i] - dir.offsets[i - 1];
   if (!(gap > 0.02)) return 0;
   if (dir.express && state.line) {
@@ -666,7 +824,10 @@ function dwellFor(dir, i) {
   return Math.min(0.42, gap * 0.35);
 }
 
-function originDwellFor(dir) { return dir ? ORIGIN_DWELL_MIN : 0; }
+function originDwellFor(dir) {
+  if (dir && dir.dwells && Number.isFinite(dir.dwells[0])) return dir.dwells[0];
+  return dir ? ORIGIN_DWELL_MIN : 0;
+}
 function stationDwell(dir, j) { return j > 0 ? dwellFor(dir, j) : originDwellFor(dir); }
 
 /* 快车与慢车同站同时停靠的修正（方案 B）：慢车占着站台时，快车这一站直接通过；
@@ -677,6 +838,7 @@ const ORIGIN_STAGGER = 0.3;   // 起点让位：慢车出站后至少再隔这�
 
 function dwellBase(dir, i) {
   if (!dir || i < 0 || i >= dir.offsets.length) return 0;
+  if (dir.dwells && Number.isFinite(dir.dwells[i])) return dir.dwells[i];
   if (i === 0) return originDwellFor(dir);
   const gap = dir.offsets[i] - dir.offsets[i - 1];
   if (!(gap > 0.02)) return 0;
@@ -1138,8 +1300,12 @@ function updateTrains(now) {
   state.trains = [];
   const variants = [];
   for (const dir of line.dirs) {
-    variants.push(dir);
-    for (const e of (dir.expDirs || [])) variants.push(e);
+    if (ttUsable(dir)) {
+      for (const trip of dir.ttTrips) variants.push(trip);
+    } else {
+      variants.push(dir);
+      for (const e of (dir.expDirs || [])) variants.push(e);
+    }
   }
   for (const dir of variants) {
     for (const { dep, t } of activeTrains(line, dir, nowMin)) {
@@ -1248,7 +1414,8 @@ function renderPanel(force) {
     badges.push('<span class="badge"><i style="background:' + c + '"></i>' + h + '</span>');
   }
   $('#stBadges').innerHTML = badges.join('');
-  $('#footData').textContent = state.data.serviceDate;
+  const tt = state.data.ttInfo;
+  $('#footData').textContent = tt && tt.date ? '工作日图 ' + tt.date : state.data.serviceDate;
 
   const now = nowSim();
   const nowMin = simMinutes(now);
@@ -1306,6 +1473,7 @@ let rafAt = 0;
 function tick(force) {
   if (!state.line) return;
   const now = nowSim();
+  if (state.remote && state.remote.date !== todayKeyShanghai()) { state.remote = null; depCache.clear(); }
   if (state.calib && state.calib.date !== todayKey(nowSim())) { state.calib = null; depCache.clear(); renderCalib(); }
   const day = dayTypeOf(now);
   if (day !== state.day) {
@@ -1600,15 +1768,22 @@ function bindUI() {
 
 /* ---------- 启动 ---------- */
 async function main() {
-  const [res, expRes] = await Promise.all([
+  const [res, expRes, ttRes] = await Promise.all([
     fetch('data.json', { cache: 'no-store' }),
     fetch('express.json', { cache: 'no-store' }),
+    fetch('timetable.json', { cache: 'no-store' }).catch(() => null),
   ]);
   state.data = await res.json();
   if (expRes.ok) attachExpress(state.data, await expRes.json());
+  if (ttRes && ttRes.ok) {
+    try { attachTimetable(state.data, await ttRes.json()); } catch (e) { console.warn('timetable.json 读取失败', e); }
+  }
   for (const l of state.data.lines) colorByName.set(l.name, l.color);
   state.calib = readCalib();
-  $('#dataVer').textContent = '时刻表 ' + state.data.serviceDate;
+  const ttInfo = state.data.ttInfo;
+  $('#dataVer').textContent = ttInfo && ttInfo.date
+    ? '工作日运行图 ' + ttInfo.date + ' · 周末按间隔推演'
+    : '时刻表 ' + state.data.serviceDate;
   buildLineBar();
   bindUI();
   bindView();
@@ -1619,7 +1794,7 @@ async function main() {
     state.data.lines.find((l) => l.code === '1') || state.data.lines[0];
   selectLine(line, wantSt);
   state.day = dayTypeOf(nowSim());
-  globalThis.__gz = { state, selectLine, selectStation, renderMap, renderPanel, nowSim, tick, trainPos, dwellFor, depsFor, activeTrains, stationDwell, originDwellFor, dirShift, dirAnchor, remoteFor, refreshRemote, nextArrivalsAt, applyCalibration, clearCalibration, renderCalib, todayKeyShanghai, dwellWith, ensureExp, offsetsOf, dwellBase, lineBadgeHTML, applyTheme, cycleTheme, jumpToTime, resetToNow, currentTimeInput, setSpeed, showModal, hideModal, hideAllModals, openSpeedModal, openTimeModal, openNetModal };
+  globalThis.__gz = { state, selectLine, selectStation, renderMap, renderPanel, nowSim, tick, trainPos, dwellFor, depsFor, activeTrains, stationDwell, originDwellFor, dirShift, dirAnchor, remoteFor, refreshRemote, nextArrivalsAt, applyCalibration, clearCalibration, renderCalib, todayKeyShanghai, dwellWith, ensureExp, offsetsOf, dwellBase, lineBadgeHTML, applyTheme, cycleTheme, jumpToTime, resetToNow, currentTimeInput, setSpeed, showModal, hideModal, hideAllModals, openSpeedModal, openTimeModal, openNetModal, attachTimetable, ttUsable };
   tick(true);
   setInterval(() => tick(false), 250);
   if (syncEnabled()) {

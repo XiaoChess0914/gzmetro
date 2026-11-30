@@ -18,7 +18,7 @@
   } catch (e) {}
 })();
 </script>
-<link rel="stylesheet" href="style.css?v=20261130g">
+<link rel="stylesheet" href="style.css?v=20261130i">
 </head>
 <body>
 <header class="top">
@@ -114,7 +114,7 @@
     <div class="panelFoot">
       <div class="footRow"><span>数据</span><b id="footData">--</b></div>
       <div class="footRow"><span>列车</span><b id="footTrains">--</b></div>
-      <p class="fine">首末班与发车间隔来自公开运行图；区间运行时分按线网图推算。快车按公开时刻表尽量还原，但增停、临时调整仍可能不符。末班后、临时加开、晚点等情况不会反映。</p>
+      <p class="fine">工作日按 2025-10-29 抓取的全网逐班运行图推演，周末仍按公开首末班与发车间隔生成。快车按实际 K 车次还原；短交路、增停、临时调整仍可能不符，末班后、临时加开、晚点等情况不会反映。</p>
     </div>
   </aside>
 </main>
@@ -124,7 +124,7 @@
   <div class="modalCard">
     <button id="closeAbout" class="ghostBtn round close">×</button>
     <h2>这是什么</h2>
-    <p>把几个广州地铁相关开源项目合在一起：用公开的首末班、发车间隔、区间运行时分和线路几何，按运行图推演<strong>每一列车此刻大概在哪</strong>，并算出<strong>每个站下一班还有多久</strong>。</p>
+    <p>把几个广州地铁相关开源项目合在一起：工作日用 2025-10-29 抓取的全网逐班运行图，周末用公开首末班与发车间隔，配合线路几何推演<strong>每一列车此刻大概在哪</strong>，并算出<strong>每个站下一班还有多久</strong>。数据不是实时车辆定位。</p>
     <h2>界面怎么显示</h2>
     <p>浅色是白底、红色分隔线，深色是黑底、一条细白线；右上角按钮可以切换跟随系统 / 浅色 / 深色。左上角标志在深色下自动换成白字版，红色双拱保留；线路只用官方纯色，线路徽标放在地图左上角，支线沿用所属线路的徽标（如 3 号线北延段用 3 号线）。桌面线路切换在左侧，手机用页面上方的“线路”下拉框。</p>
     <h2>颜色模式怎么切</h2>
@@ -148,7 +148,7 @@
     <h2>共享校正怎么同步</h2>
     <p>如果配置了 Cloudflare Pages 共享服务，点“重算”后会把“模型到站时间”和“到站预报实际分钟”的差值提交到服务端；服务端按同一条线、同一方向、最近 45 分钟内的报告取中位数，其他访客打开页面会自动拉到这个平移量。共享服务只保存线路、方向、站点编号、时间差和匿名 IP 哈希，不保存原始 IP；同一 IP 一分钟最多提交 3 条。没配置共享服务时，校正只写本机 localStorage，别人看不到。</p>
     <h2>快车怎么处理</h2>
-    <p>18、14、21 号线按公开快车时刻表单独生成班次：橙色方块“快”是快车，只在停靠站进入倒计时，跳停站不显示。14 号线用 2026 年 3 月起增停竹料的 13 站方案；21 号线快车为天河公园短交路；18 号线时刻来自公开整理，工作日与周末暂按同一套。</p>
+    <p>工作日直接使用抓取到的实际车次（车次号带 K 的是快车），快车只在停靠站进入倒计时，跳停站不显示；短交路也会显示自己的真实终点。18、14、21 号线的快车停站与班次都来自这份实际运行图，不再按公开图片另拼一套。周末没有抓到逐班图，仍按原快车时刻表与发车间隔推演。</p>
     <h2>箭头怎么看</h2>
     <p>每个列车标记前的小三角指向列车当前行进方向，不是线路图的固定朝向；拖动或缩放地图时箭头会跟着转。</p>
     <h2>拼了哪些项目</h2>
@@ -157,8 +157,9 @@
       <li><b>JamesZBL/subway-finder</b> — 列车位置 + 到站预测的交互结构</li>
       <li><b>7gugu/mini-mtr-3d</b> — 沿线路动画与“几分钟到站”的呈现方式</li>
       <li><b>ZZHTool/gz-metro-simulator</b> — 广州线网站序与报站资料</li>
-      <li><b>yqyoyo21/metro</b> — 单文件时刻表推演思路与 18 号线快车时刻</li>
-      <li><b>广州地铁官方快车时刻表</b> — 14 / 21 号线快车停站与班次</li>
+      <li><b>qgmzmy 博客与公开抓取</b> — 2025-10-29 全网逐班运行图（含快车、短交路）</li>
+      <li><b>yqyoyo21/metro</b> — 单文件时刻表推演思路</li>
+      <li><b>广州地铁官方快车时刻表</b> — 周末 14 / 21 号线快车停站与班次</li>
       <li><b><a href="https://cs.gzmtr.com/ckfw/xlu_2020/202607/W020260730790807544115.png" target="_blank" rel="noopener">广州地铁官网线网示意图</a></b> — “线网”里预览的官方线网图</li>
     </ul>
     <p class="fine">本页只做演示，不用于出行决策。广州地铁标志与线网示意图仅用于识别和预览，版权归广州地铁所有，本页与广州地铁官方无关。数据版本见左下角。</p>
@@ -220,13 +221,13 @@
         <button id="netClose" class="ghostBtn round" title="关闭">×</button>
       </div>
     </div>
-    <div id="netViewport" class="netViewport"><img id="netImg" src="network-map.webp?v=20261130g" alt="广州地铁线网示意图" loading="lazy" decoding="async"></div>
+    <div id="netViewport" class="netViewport"><img id="netImg" src="network-map.webp?v=20261130i" alt="广州地铁线网示意图" loading="lazy" decoding="async"></div>
     <div class="netFoot">图片来源：广州地铁官网 · <a href="https://cs.gzmtr.com/ckfw/xlu_2020/202607/W020260730790807544115.png" target="_blank" rel="noopener">查看 5800×5800 原图</a> · 页面显示 5800×5800 高质量压缩版</div>
   </div>
 </div>
 
 <script src="sync-config.js"></script>
 <script src="sync.js"></script>
-<script src="app.js?v=20261130g"></script>
+<script src="app.js?v=20261130i"></script>
 </body>
 </html>
