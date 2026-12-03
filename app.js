@@ -1193,6 +1193,110 @@ function dwellBase(dir, i) {
   return Math.min(0.42, gap * 0.35);
 }
 
+/* 原计划停站（忽略公告）：飞站节省要按原本该停多久来算 */
+function scheduledDwell(dir, i) {
+  if (!dir || i <= 0 || i >= dir.offsets.length) return 0;
+  const st = state.line ? state.line.stations[dir.order[i]] : null;
+  if (dir.express && st && !dir.stopSet.has(st.name)) return 0;
+  if (dir.dwells && Number.isFinite(dir.dwells[i])) return dir.dwells[i];
+  const gap = dir.offsets[i] - dir.offsets[i - 1];
+  if (!(gap > 0.02)) return 0;
+  return Math.min(0.42, gap * 0.35);
+}
+
+/* 该站是否真的会停车；快车跳停和公告飞站都算不停 */
+function isStopAt(dir, j) {
+  if (!dir || j < 0 || j >= dir.offsets.length) return false;
+  if (j === 0 || j === dir.offsets.length - 1) return true;
+  const st = state.line ? state.line.stations[dir.order[j]] : null;
+  if (!st) return false;
+  if (dir.express && !dir.stopSet.has(st.name)) return false;
+  const e = stationEffect(state.line.name, st.name);
+  return e !== 'closed' && e !== 'skip';
+}
+
+function skipStation(dir, j) {
+  if (!dir || j <= 0 || j >= dir.offsets.length - 1) return false;
+  const st = state.line ? state.line.stations[dir.order[j]] : null;
+  if (!st) return false;
+  if (dir.express && !dir.stopSet.has(st.name)) return false;
+  const e = stationEffect(state.line.name, st.name);
+  return e === 'closed' || e === 'skip';
+}
+
+/* 用相邻区间计划时分反推峰值速度，再按 a≈1.0 m/s² 估制动/加速时间 */
+const ACCEL_MPS2 = 1.0;
+
+function segmentPeakKmh(dir, i) {
+  if (!dir || i <= 0 || i >= dir.offsets.length || !state.line) return 0;
+  const A = state.line.stations[dir.order[i - 1]];
+  const B = state.line.stations[dir.order[i]];
+  if (!A || !B) return 0;
+  const dw = scheduledDwell(dir, i);
+  const travel = (dir.offsets[i] - dw) - dir.offsets[i - 1];
+  const dist = segDistanceKm(state.line, A, B);
+  if (!(travel > 0.01) || !(dist > 0)) return 0;
+  const avg = (dist / travel) * 60;
+  const peak = Math.max(1.02, Math.min(1.5, 160 / avg));
+  return avg * peak;
+}
+
+function brakeAccelHalf(dir, i) {
+  const v = segmentPeakKmh(dir, i);
+  if (!(v > 0)) return 0;
+  return (v / 3.6) / ACCEL_MPS2 / 2 / 60;
+}
+
+function noticeSig(line) {
+  return activeNotices()
+    .filter((x) => x.lineName === line.name && x.effect !== 'suspended' && x.station)
+    .map((x) => x.station + '|' + x.effect + '|' + x.start + '|' + x.end)
+    .sort()
+    .join(',');
+}
+
+/* 把公告飞站折算成运行时分：停站 + 进站制动 + 出站加速；
+   连续飞站只算首站制动、末站加速，中间只加停站时间。 */
+function effectiveOffsets(dir, base) {
+  if (!dir || !base || !base.length || !state.line) return base;
+  const sig = noticeSig(state.line);
+  if (!sig) return base;
+  const cached = dir._noticeCache;
+  if (cached && cached.sig === sig && cached.base === base) return cached.eff;
+  const n = base.length;
+  const skip = new Array(n).fill(false);
+  for (let j = 1; j < n - 1; j++) if (skipStation(dir, j)) skip[j] = true;
+  if (!skip.some(Boolean)) { dir._noticeCache = { sig, base, eff: base }; return base; }
+  const dwellPart = new Array(n).fill(0);
+  const brakePart = new Array(n).fill(0);
+  const accelPart = new Array(n).fill(0);
+  let j = 1;
+  while (j < n - 1) {
+    if (!skip[j]) { j++; continue; }
+    let k = j;
+    while (k + 1 < n - 1 && skip[k + 1]) k++;
+    for (let m = j; m <= k; m++) dwellPart[m] = scheduledDwell(dir, m);
+    brakePart[j] = brakeAccelHalf(dir, j);
+    accelPart[k] = brakeAccelHalf(dir, k + 1);
+    j = k + 1;
+  }
+  const eff = base.slice();
+  let cum = 0;
+  for (let m = 0; m < n; m++) {
+    if (skip[m]) eff[m] = base[m] - cum - dwellPart[m] - brakePart[m];
+    else eff[m] = base[m] - cum;
+    cum += dwellPart[m] + brakePart[m] + accelPart[m];
+  }
+  for (let m = 1; m < n; m++) if (!(eff[m] > eff[m - 1])) eff[m] = eff[m - 1] + 0.01;
+  dir._noticeCache = { sig, base, eff };
+  return eff;
+}
+
+function totalOf(dir, dep, isBase) {
+  const offs = offsetsOf(dir, dep, isBase);
+  return offs.length ? offs[offs.length - 1] : (dir ? dir.total : 0);
+}
+
 function offsKey(dir, dep, isBase) {
   return Math.round((isBase ? dep : dep - dirShift(dir)) * 1000) / 1000;
 }
@@ -1250,10 +1354,14 @@ function ensureExp(dir) {
 /* 该班车的运行时分偏移（快车可能因起点让位整体顺延） */
 function offsetsOf(dir, dep, isBase) {
   if (!dir) return [];
-  if (!dir.express) return dir.offsets;
-  ensureExp(dir);
-  const map = dir._offs;
-  return (map && map.get(offsKey(dir, dep, isBase))) || dir.offsets;
+  let base;
+  if (!dir.express) base = dir.offsets;
+  else {
+    ensureExp(dir);
+    const map = dir._offs;
+    base = (map && map.get(offsKey(dir, dep, isBase))) || dir.offsets;
+  }
+  return effectiveOffsets(dir, base);
 }
 
 /* 停站时长：慢车看区间间隔；快车在跳停站为 0，慢车占着站台时也不停 */
@@ -1308,27 +1416,53 @@ function trainPos(line, dir, minutes, dep) {
   if (minutes < 0) {
     const A = line.stations[dir.order[0]];
     const B = line.stations[dir.order[1]] || A;
-    return { s: A.s, i: 0, f: 0, u: 0, A, B, dwelling: true, dwellLeft: -minutes, pre: true, speedKmh: 0, distKm: 0 };
+    return { s: A.s, i: 0, f: 0, u: 0, A, B, dwelling: true, dwellLeft: -minutes, pre: true, speedKmh: 0, distKm: 0, runEnd: 0 };
   }
   const off = offsetsOf(dir, dep);
   const p = clamp(minutes, off[0] || 0, off[off.length - 1] || dir.total);
   let i = 0;
   while (i < off.length - 2 && p >= off[i + 1]) i++;
-  const dwell = dwellWith(dir, dep, i + 1);
-  const arrive = off[i + 1] - dwell;
-  const moveSpan = Math.max(0.01, arrive - off[i]);
-  const u = clamp((p - off[i]) / moveSpan, 0, 1);
+  // 从最近一个真正停车的站开始算这一程；连续飞站合并，到下一站才减速
+  let runStart = i;
+  while (runStart > 0 && !isStopAt(dir, runStart)) runStart--;
+  let runEnd = i + 1;
+  while (runEnd < off.length - 1 && !isStopAt(dir, runEnd)) runEnd++;
+  const dwell = dwellWith(dir, dep, runEnd);
+  const arrive = off[runEnd] - dwell;
+  const moveSpan = Math.max(0.01, arrive - off[runStart]);
+  const u = clamp((p - off[runStart]) / moveSpan, 0, 1);
   const dwelling = p >= arrive;
-  const A = line.stations[dir.order[i]], B = line.stations[dir.order[i + 1]];
+  const segs = [];
+  let totalDist = 0;
+  for (let k = runStart; k < runEnd; k++) {
+    const a = line.stations[dir.order[k]];
+    const b = line.stations[dir.order[k + 1]];
+    const d = segDistanceKm(line, a, b);
+    segs.push(d);
+    totalDist += d;
+  }
+  const avgKmh = totalDist > 0 ? (totalDist / moveSpan) * 60 : 0;
+  const curve = speedCurve(dwelling ? 1 : u, avgKmh);
+  const target = totalDist * curve.f;
+  let seg = runStart;
+  let lf = curve.f;
+  let walked = 0;
+  for (let k = 0; k < segs.length; k++) {
+    const d = segs[k];
+    if (k === segs.length - 1 || target <= walked + d) {
+      seg = runStart + k;
+      lf = d > 0 ? clamp((target - walked) / d, 0, 1) : curve.f;
+      break;
+    }
+    walked += d;
+  }
+  const A = line.stations[dir.order[seg]], B = line.stations[dir.order[seg + 1]];
   let ds = B.s - A.s;
   if (Math.abs(ds) > 0.5) ds += ds > 0 ? -1 : 1;
-  const distKm = segDistanceKm(line, A, B);
-  const avgKmh = distKm > 0 ? (distKm / moveSpan) * 60 : 0;
-  const curve = speedCurve(dwelling ? 1 : u, avgKmh);
   let speedKmh = 0;
   if (!dwelling && avgKmh > 0) speedKmh = avgKmh * curve.v;
-  let s = (A.s + ds * curve.f + 1) % 1;
-  return { s, i, f: curve.f, u, A, B, dwelling, dwellLeft: Math.max(0, off[i + 1] - p), pre: false, speedKmh, distKm };
+  let s = (A.s + ds * lf + 1) % 1;
+  return { s, i: seg, f: lf, u, A, B, dwelling, dwellLeft: Math.max(0, off[runEnd] - p), pre: false, speedKmh, distKm: totalDist, runEnd };
 }
 
 /* 当前区间 A→B 的屏幕方向（SVG 的 y 向下，atan2 后直接用于 rotate） */
@@ -1628,13 +1762,14 @@ function activeTrains(line, dir, nowMin) {
   const out = [];
   if (lineEffect(line.name)) return out;
   const deps = depsFor(dir);
+  const offsBase = deps.length ? offsetsOf(dir, deps[0]) : (dir.offsets || []);
   let cutoff = -Infinity;
   const rec = dirCalib(dir);
   if (rec && Number.isFinite(rec.anchor) && rec.stationIdx != null) {
     const j = dir.order.indexOf(Number(rec.stationIdx));
     if (j >= 0) {
       const dw = stationDwell(dir, j);
-      cutoff = rec.anchor - ((dir.offsets[j] || 0) - dw);
+      cutoff = rec.anchor - ((offsBase[j] || 0) - dw);
     }
   }
   for (const dep of deps) {
@@ -1642,7 +1777,8 @@ function activeTrains(line, dir, nowMin) {
     const t = nowMin - dep;
     const pre = dwellWith(dir, dep, 0);
     const offs = offsetsOf(dir, dep);
-    if (t >= -pre + (offs[0] || 0) && t <= (offs[offs.length - 1] || dir.total)) out.push({ dep, t, pre: t < 0 });
+    const total = offs.length ? offs[offs.length - 1] : dir.total;
+    if (t >= -pre + (offs[0] || 0) && t <= total) out.push({ dep, t, pre: t < 0 });
   }
   return out;
 }
@@ -1694,16 +1830,15 @@ function updateTrains(now) {
         fill: dir.express ? 'var(--express)' : line.color,
       }));
       g.appendChild(arrow);
-      let nextName = pos.B.name;
-      if (dir.express) {
-        for (let k = pos.i + 1; k < dir.order.length; k++) {
-          const n = line.stations[dir.order[k]].name;
-          if (dir.stopSet.has(n)) { nextName = n; break; }
-        }
+      let nextName = dir.to;
+      const nextStart = pos.dwelling ? (pos.runEnd || pos.i + 1) + 1 : pos.i + 1;
+      for (let k = nextStart; k < dir.order.length; k++) {
+        if (isStopAt(dir, k)) { nextName = line.stations[dir.order[k]].name; break; }
       }
       const offsT = offsetsOf(dir, dep);
-      const atTerminal = !pos.pre && pos.i + 1 >= offsT.length - 1;
-      const dwellSec = pos.pre ? Math.max(0, Math.round(-t * 60)) : Math.max(0, Math.round((offsT[pos.i + 1] - t) * 60));
+      const runEnd = Number.isFinite(pos.runEnd) ? pos.runEnd : pos.i + 1;
+      const atTerminal = !pos.pre && runEnd >= offsT.length - 1;
+      const dwellSec = pos.pre ? Math.max(0, Math.round(-t * 60)) : Math.max(0, Math.round((offsT[runEnd] - t) * 60));
       const dwellTxt = pos.pre ? '起点站停站中 · 约 ' + dwellSec + ' 秒后发车' : (atTerminal ? '终到站停站中' : '停站中 · 约 ' + dwellSec + ' 秒后发车');
       const speedTxt = (!pos.pre && !pos.dwelling && Number.isFinite(pos.speedKmh)) ? ' · 区间约 ' + Math.round(pos.speedKmh) + ' km/h' : '';
       const depShow = dep + (offsT[0] || 0);
@@ -1723,8 +1858,9 @@ function updateTrains(now) {
   const d0 = line.dirs[0];
   const expN = state.trains.filter((x) => x.express).length;
   const maxKmh = LINE_MAX_KMH[line.name];
+  const d0Total = totalOf(d0, d0.first || 0);
   hud.innerHTML = lineBadgeHTML(line) +
-    '<div class="hSub">' + line.stations.length + ' 站 · 全程 ' + Math.round(d0.total) + ' 分 · ' + state.trains.length + ' 列车运行中' +
+    '<div class="hSub">' + line.stations.length + ' 站 · 全程 ' + Math.round(d0Total) + ' 分 · ' + state.trains.length + ' 列车运行中' +
     (expN ? '（快车 ' + expN + '）' : '') + (maxKmh ? ' · 最高 ' + maxKmh + ' km/h' : '') + '</div>';
   $('#footTrains').textContent = state.trains.length + ' 列（推演' + (expN ? '，快车 ' + expN : '') + '）';
 }
@@ -1743,27 +1879,31 @@ function selectStation(i) {
 function stopsAhead(line, dir, stationIdx, pos) {
   const j = dir.order.indexOf(stationIdx);
   if (j < 0) return 0;
-  if (dir.express) {
-    let c = 0;
-    for (let k = pos.i + 1; k <= j; k++) {
-      if (dir.stopSet.has(line.stations[dir.order[k]].name)) c++;
+  if (line.name === '十一号线') {
+    const n = dir.order.length;
+    let c = 0, k = pos.i, guard = 0;
+    while (guard++ < n) {
+      k = (k + 1) % n;
+      if (!isStopAt(dir, k)) continue;
+      c++;
+      if (k === j) break;
     }
     return c;
   }
-  if (line.name === '十一号线') return (j - pos.i + dir.order.length) % dir.order.length;
-  return j - pos.i;
+  let c = 0;
+  for (let k = pos.i + 1; k <= j && k < dir.order.length; k++) {
+    if (isStopAt(dir, k)) c++;
+  }
+  return c;
 }
 
 function nextStopLabel(line, dir, pos) {
   if (!pos) return '';
-  if (dir.express) {
-    for (let k = pos.i + 1; k < dir.order.length; k++) {
-      const n = line.stations[dir.order[k]].name;
-      if (dir.stopSet.has(n)) return n;
-    }
-    return '终点站';
+  const start = pos.dwelling ? (pos.runEnd || pos.i + 1) + 1 : pos.i + 1;
+  for (let k = start; k < dir.order.length; k++) {
+    if (isStopAt(dir, k)) return line.stations[dir.order[k]].name;
   }
-  return pos.B ? pos.B.name : '';
+  return '终点站';
 }
 
 function renderPanel(force) {
