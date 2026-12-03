@@ -13,6 +13,11 @@ const CALIB_KEY = 'gzmetro.calib.v1';
 const THEME_KEY = 'gzmetro.theme.v1';
 const THEME_MODES = ['system', 'light', 'dark'];
 const SYNC = (typeof window !== 'undefined' && window.GZSync) || null;
+const STATUS_POLL_MS = 60000;
+const NOTICE_POLL_MS = 5 * 60 * 1000;
+const OFFICIAL_STATUS_URL = 'https://apppax.gzmtr.cn/app/message/getPrmMessageList';
+const STATUS_LABELS = { 1: '运营调整', 2: '延误', 3: '中断', 4: '出入口限制' };
+const STATUS_LINE_ALIASES = { '3N': '三北线', '30': '三北线', '14Z': '十四号线(知识城)', '32': '十四号线(知识城)' };
 function syncEnabled() { return !!(SYNC && SYNC.enabled); }
 function todayKeyShanghai(d = new Date()) {
   try {
@@ -39,6 +44,16 @@ const state = {
   remote: null,
   remoteSeq: 0,
   remoteError: '',
+  status: [],
+  statusSeq: 0,
+  statusError: '',
+  statusOk: false,
+  notices: [],
+  noticesSeq: 0,
+  noticesError: '',
+  noticesOk: false,
+  noticesUpdatedAt: 0,
+  dataMin: -1,
   view: { z: 1, x: 0, y: 0 },
   trains: [],
   tip: null,
@@ -329,6 +344,8 @@ function collectArrivals(d, stationIdx, nowMin, limit, base, only) {
   const line = state.line;
   const st = line && line.stations[stationIdx];
   if (!st || !d) return [];
+  if (lineEffect(line.name)) return [];
+  if (stationEffect(line.name, st.name)) return [];
   if (only === 'express' && !d.express) return [];
   if (only === 'local' && d.express) return [];
   if (d.express && !d.stopSet.has(st.name)) return [];
@@ -376,19 +393,28 @@ function nextArrivalsAt(dir, stationIdx, nowMin, limit = 3, opts = {}) {
   return out.slice(0, limit);
 }
 
-function calibrationInput(dirIndex, actualMin, stationIdx, isExpress) {
+function calibrationInput(dirIndex, actualMin, stationIdx, isExpress, pickIndex = 0) {
   const line = state.line;
   if (!line) return { ok: false, error: '没有选中线路' };
   const dir = line.dirs[Number(dirIndex)];
   if (!dir) return { ok: false, error: '方向无效' };
   const st = line.stations[stationIdx];
   if (!st) return { ok: false, error: '站点无效' };
-  const targetDir = isExpress ? ttDirForCalib(dir, true) : dir;
-  if (isExpress && !targetDir) return { ok: false, error: '本方向没有快车' };
-  if (isExpress && !targetDir.stopSet.has(st.name)) return { ok: false, error: '快车不停本站，不能按快车校正' };
   const actual = Math.round(Number(actualMin) * 10) / 10;
   if (!Number.isFinite(actual) || actual < 0 || actual > 30) return { ok: false, error: '请输入 0–30 分钟' };
-  return { ok: true, line, dir, targetDir, isExpress: !!isExpress, st, actual, stationIdx: Number(stationIdx), nowMin: simMinutes(nowSim()) };
+  const nowMin = simMinutes(nowSim());
+  const only = isExpress ? 'express' : '';
+  const pool = nextArrivalsAt(dir, stationIdx, nowMin, 3, only ? { only } : {});
+  const pick = pool[Number(pickIndex) || 0];
+  if (!pick) return { ok: false, error: isExpress ? '该方向接下来 3 班没有快车' : '该方向接下来没有可校正的列车' };
+  const targetDir = pick.d;
+  if (isExpress && !targetDir.express) return { ok: false, error: '选中的不是快车' };
+  const oldShift = dirShift(targetDir);
+  const basePick = Object.assign({}, pick, { at: pick.at - oldShift, dep: pick.dep - oldShift, leave: pick.leave - oldShift });
+  return {
+    ok: true, line, dir, targetDir, picked: pick, basePick, pickIndex: Number(pickIndex) || 0,
+    isExpress: !!targetDir.express, st, actual, stationIdx: Number(stationIdx), nowMin,
+  };
 }
 
 function refreshAfterCalib() {
@@ -411,9 +437,8 @@ function clearLocalDir(dir, line) {
 }
 
 function commitLocalCalibration(p) {
-  const only = p.isExpress ? 'express' : 'local';
-  const next = nextArrivalsAt(p.targetDir, p.stationIdx, p.nowMin, 1, { only })[0];
-  if (!next) return { ok: false, error: p.isExpress ? '该方向暂无可校正的后续快车' : '该方向暂无可校正的后续列车' };
+  const next = p.picked;
+  if (!next) return { ok: false, error: '没有选中的列车' };
   const modelEta = Math.max(0, Math.round((next.at - p.nowMin) * 10) / 10);
   const oldShift = dirShift(p.targetDir);
   let shift = Math.round((oldShift + p.actual - modelEta) * 10) / 10;
@@ -425,14 +450,13 @@ function commitLocalCalibration(p) {
   rec.updated = Date.now();
   saveCalib();
   refreshAfterCalib();
-  return { ok: true, shared: false, shift, modelEta, actual: p.actual, dir: p.targetDir.to, station: p.st.name, express: !!p.isExpress };
+  return { ok: true, shared: false, shift, modelEta, actual: p.actual, dir: p.targetDir.to, station: p.st.name, express: !!p.isExpress, pickIndex: p.pickIndex };
 }
 
 async function submitSharedCalibration(p) {
-  const only = p.isExpress ? 'express' : 'local';
-  const next = nextArrivalsAt(p.targetDir, p.stationIdx, p.nowMin, 1, { base: true, only })[0];
-  if (!next) return { ok: false, error: p.isExpress ? '该方向暂无可校正的后续快车' : '该方向暂无可校正的后续列车' };
-  const baseEta = Math.max(0, Math.round((next.at - p.nowMin) * 10) / 10);
+  const next = p.basePick;
+  if (!next) return { ok: false, error: '找不到选中列车对应的基准班次' };
+  const baseEta = Math.round((next.at - p.nowMin) * 10) / 10;
   const key = dirKey(p.targetDir);
   try {
     const r = await SYNC.post({
@@ -461,7 +485,7 @@ async function submitSharedCalibration(p) {
     refreshAfterCalib();
     return {
       ok: true, shared: true, shift: remote.dirs[key].shift, count: remote.dirs[key].count,
-      actual: p.actual, dir: p.targetDir.to, station: p.st.name, express: !!p.isExpress,
+      actual: p.actual, dir: p.targetDir.to, station: p.st.name, express: !!p.isExpress, pickIndex: p.pickIndex,
     };
   } catch (e) {
     const msg = (e && e.message) ? e.message : '共享服务异常';
@@ -477,8 +501,8 @@ async function submitSharedCalibration(p) {
   }
 }
 
-function applyCalibration(dirIndex, actualMin, stationIdx = state.station, isExpress = false) {
-  const p = calibrationInput(dirIndex, actualMin, stationIdx, isExpress);
+function applyCalibration(dirIndex, actualMin, stationIdx = state.station, isExpress = false, pickIndex = 0) {
+  const p = calibrationInput(dirIndex, actualMin, stationIdx, isExpress, pickIndex);
   if (!p.ok) return p;
   if (syncEnabled()) return submitSharedCalibration(p);
   return commitLocalCalibration(p);
@@ -549,6 +573,314 @@ async function refreshRemote() {
   return next;
 }
 
+function parseStatusTs(v) {
+  if (!v) return 0;
+  const t = Date.parse(String(v).trim().replace(' ', 'T') + '+08:00');
+  return Number.isFinite(t) ? t : 0;
+}
+
+function statusLineInfo(id) {
+  const raw = String(id || '').trim();
+  const alias = STATUS_LINE_ALIASES[raw.toUpperCase()];
+  const lines = (state.data && state.data.lines) || [];
+  let known = alias ? lines.find((l) => l.name === alias) : null;
+  if (!known) {
+    const cands = lines.filter((l) => String(l.code) === raw || String(l.id) === raw);
+    known = cands.find((l) => l.name === '三号线') || cands[0];
+  }
+  if (known) return { name: known.name, color: known.color };
+  const names = { APM: 'APM', GF: '广佛线', F2: '佛山地铁2号线', F3: '佛山地铁3号线', THP1: '黄埔有轨1号线', THP2: '黄埔有轨2号线', THZ1: '海珠有轨', TNH1: '南海有轨1号线', '1': '一号线', '2': '二号线', '3': '三号线', '4': '四号线', '5': '五号线', '6': '六号线', '7': '七号线', '8': '八号线', '9': '九号线', '10': '十号线', '11': '十一号线', '12': '十二号线', '13': '十三号线', '14': '十四号线', '18': '十八号线', '21': '二十一号线', '22': '二十二号线' };
+  return { name: names[raw] || alias || raw, color: '#c8102e' };
+}
+
+function normalizeStatus(raw) {
+  return (Array.isArray(raw) ? raw : []).map((x) => {
+    const stateNo = Number(x && x.line_state) || 0;
+    return {
+      lineId: String((x && x.line_id) || '').trim(),
+      state: stateNo,
+      stateText: STATUS_LABELS[stateNo] || '运营调整',
+      start: parseStatusTs(x && x.case_start),
+      end: parseStatusTs(x && x.case_end),
+      hope: parseStatusTs(x && x.hope_time),
+    };
+  }).filter((x) => x.lineId && x.start);
+}
+
+function activeStatus(items) {
+  const now = Date.now();
+  return items.filter((x) =>
+    x.start <= now + 5 * 60 * 1000 &&
+    !(x.end && x.end < now - 5 * 60 * 1000) &&
+    !(x.hope && x.hope < now - 30 * 60 * 1000));
+}
+
+function statusClock(ts) {
+  if (!ts) return '';
+  const d = new Date(ts);
+  return fmtHM(d.getHours() * 60 + d.getMinutes());
+}
+
+function statusWhen(x) {
+  const a = statusClock(x.start);
+  const b = x.end ? statusClock(x.end) : (x.hope ? statusClock(x.hope) : '');
+  if (a && b && !x.end) return a + ' 起，预计 ' + b + ' 恢复';
+  if (a && b) return a + '–' + b;
+  if (a) return a + ' 起';
+  return '进行中';
+}
+
+async function requestStatus(url) {
+  const direct = url === OFFICIAL_STATUS_URL;
+  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = setTimeout(() => { if (ctrl) ctrl.abort(); }, 8000);
+  try {
+    const r = await fetch(url, {
+      method: direct ? 'POST' : 'GET',
+      headers: direct ? { 'Content-Type': 'application/json', Accept: 'application/json' } : { Accept: 'application/json' },
+      body: direct ? JSON.stringify({ force: 'Y', scene: 'RT' }) : undefined,
+      signal: ctrl ? ctrl.signal : undefined,
+    });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const j = await r.json();
+    if (Array.isArray(j)) return j;
+    if (j && j.ok !== false && Array.isArray(j.items)) return j.items;
+    throw new Error((j && j.error) || '状态接口返回异常');
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function refreshStatus() {
+  const seq = (state.statusSeq || 0) + 1;
+  state.statusSeq = seq;
+  const urls = [];
+  if (SYNC && SYNC.base) urls.push(String(SYNC.base).replace(/\/+$/, '') + '/status');
+  urls.push(OFFICIAL_STATUS_URL);
+  let lastError = '';
+  for (const url of urls) {
+    try {
+      const raw = await requestStatus(url);
+      if (state.statusSeq !== seq) return state.status;
+      state.status = activeStatus(normalizeStatus(raw)).sort((a, b) => b.start - a.start);
+      state.statusOk = true;
+      state.statusError = '';
+      renderStatus();
+      return state.status;
+    } catch (e) {
+      lastError = e && e.message ? e.message : String(e);
+    }
+  }
+  if (state.statusSeq !== seq) return state.status;
+  state.statusError = lastError;
+  renderStatus();
+  return state.status;
+}
+
+function renderStatus() {
+  const el = $('#serviceAlert');
+  if (!el) return;
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const lineColor = (name) => {
+    const hit = (state.data && state.data.lines || []).find((l) => l.name === name);
+    return hit ? hit.color : '#c8102e';
+  };
+  const statusRows = (state.status || []).map((x) => {
+    const info = statusLineInfo(x.lineId);
+    return '<div class="saRow"><span class="saLine" style="--c:' + esc(info.color) + '">' + esc(info.name) + '</span>' +
+      '<span class="saText">' + esc(x.stateText) + '</span><span class="saWhen">' + esc(statusWhen(x)) + '</span></div>';
+  });
+  const noticeRows = activeNotices().slice(0, 5).map((n) =>
+    '<div class="saRow saNotice"><span class="saLine" style="--c:' + esc(lineColor(n.lineName)) + '">' + esc(n.lineName) + '</span>' +
+    '<span class="saText">' + esc((n.station ? n.station + ' ' : '') + noticeLabel(n.effect)) + '</span>' +
+    '<span class="saWhen">' + esc(noticeWhen(n)) + '</span></div>');
+  const rows = noticeRows.concat(statusRows);
+  if (!rows.length) {
+    if (!state.statusOk && !state.noticesOk) {
+      el.hidden = true;
+      el.innerHTML = '';
+      return;
+    }
+    el.hidden = false;
+    el.innerHTML = '<div class="saHead"><span class="saTitle">官方运营状态</span><span class="saMeta">' +
+      (state.statusError || state.noticesError ? '公告更新失败，显示上次' : '自动更新') + '</span></div><div class="saNormal">当前无官方运营事件</div>';
+    return;
+  }
+  el.hidden = false;
+  el.innerHTML = '<div class="saHead"><span class="saTitle">官方运营状态</span><span class="saMeta">' +
+    (state.statusError || state.noticesError ? '公告更新失败，显示上次' : '自动更新') + '</span></div><div class="saRows">' + rows.join('') + '</div>';
+}
+
+function initStatus() {
+  refreshStatus();
+  setInterval(() => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    refreshStatus();
+  }, STATUS_POLL_MS);
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'hidden') refreshStatus();
+    });
+  }
+}
+
+/* ---------- 官方站点公告 ---------- */
+function normalizeNotices(raw) {
+  return (Array.isArray(raw) ? raw : []).map((x) => ({
+    lineName: String((x && x.lineName) || '').trim(),
+    station: String((x && x.station) || '').trim(),
+    effect: ['closed', 'skip', 'suspended'].includes(x && x.effect) ? x.effect : '',
+    start: Number(x && x.start) || 0,
+    end: Number(x && x.end) || 0,
+    title: String((x && x.title) || '').trim(),
+    source: String((x && x.source) || '').trim(),
+    confidence: Number(x && x.confidence) || 0,
+  })).filter((x) => x.lineName && x.effect && x.start && x.end);
+}
+
+function activeNotices(items = state.notices) {
+  const now = Date.now();
+  return (items || []).filter((x) => x.start <= now + 5 * 60 * 1000 && x.end >= now - 5 * 60 * 1000);
+}
+
+function noticeAt(lineName, stationName) {
+  const hit = activeNotices().filter((x) =>
+    x.lineName === lineName && x.effect !== 'suspended' && x.station === stationName);
+  hit.sort((a, b) => b.start - a.start);
+  return hit[0] || null;
+}
+
+function stationEffect(lineName, stationName) {
+  const suspended = activeNotices().find((x) => x.lineName === lineName && x.effect === 'suspended');
+  if (suspended) return 'suspended';
+  const n = noticeAt(lineName, stationName);
+  return n ? n.effect : '';
+}
+
+function lineEffect(lineName) {
+  const n = activeNotices().find((x) => x.lineName === lineName && x.effect === 'suspended');
+  return n ? 'suspended' : '';
+}
+
+function noticeLabel(effect) {
+  if (effect === 'closed') return '停止对外服务';
+  if (effect === 'skip') return '列车不停站通过';
+  if (effect === 'suspended') return '全线中断';
+  return '';
+}
+
+function noticeWhen(n) {
+  if (!n) return '';
+  const a = new Date(n.start);
+  const b = new Date(n.end);
+  const md = (a.getMonth() + 1) + '/' + a.getDate();
+  const md2 = (b.getMonth() + 1) + '/' + b.getDate();
+  const ta = fmtHM(a.getHours() * 60 + a.getMinutes());
+  const tb = fmtHM(b.getHours() * 60 + b.getMinutes());
+  if (md === md2) return md + ' ' + ta + '–' + tb;
+  return md + '–' + md2 + ' ' + ta + '–' + tb;
+}
+
+async function requestNotices(url) {
+  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = setTimeout(() => { if (ctrl) ctrl.abort(); }, 8000);
+  try {
+    const r = await fetch(url, { headers: { Accept: 'application/json' }, signal: ctrl ? ctrl.signal : undefined });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const j = await r.json();
+    if (!j || j.ok === false) throw new Error((j && j.error) || '公告接口返回异常');
+    return Array.isArray(j.items) ? j.items : [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function refreshNotices() {
+  if (!SYNC || !SYNC.base) return state.notices;
+  const seq = (state.noticesSeq || 0) + 1;
+  state.noticesSeq = seq;
+  try {
+    const raw = await requestNotices(String(SYNC.base).replace(/\/+$/, '') + '/notices');
+    if (state.noticesSeq !== seq) return state.notices;
+    state.notices = activeNotices(normalizeNotices(raw));
+    state.noticesOk = true;
+    state.noticesError = '';
+    state.noticesUpdatedAt = Date.now();
+  } catch (e) {
+    if (state.noticesSeq !== seq) return state.notices;
+    state.noticesError = e && e.message ? e.message : String(e);
+  }
+  renderDataState();
+  renderStatus();
+  if (state.line) { renderMap(); renderPanel(true); }
+  return state.notices;
+}
+
+function renderDataState() {
+  const el = $('#dataState');
+  if (!el) return;
+  if (!SYNC || !SYNC.base) {
+    el.textContent = '公告未连接';
+    el.title = '没有配置共享服务，只显示线路级官方状态';
+    el.dataset.state = 'off';
+    return;
+  }
+  if (state.noticesError) {
+    el.textContent = '公告更新失败';
+    el.title = '站级公告更新失败：' + state.noticesError;
+    el.dataset.state = 'error';
+    return;
+  }
+  if (!state.noticesUpdatedAt) {
+    el.textContent = '公告加载中';
+    el.title = '正在拉取站级公告';
+    el.dataset.state = 'wait';
+    return;
+  }
+  const min = Math.max(0, Math.floor((Date.now() - state.noticesUpdatedAt) / 60000));
+  el.textContent = min < 1 ? '公告刚刚' : (min < 60 ? '公告 ' + min + ' 分钟前' : '公告 ' + Math.floor(min / 60) + ' 小时前');
+  el.title = '站级公告最近一次成功更新：' + new Date(state.noticesUpdatedAt).toLocaleString('zh-CN', { hour12: false });
+  el.dataset.state = min > 10 ? 'stale' : 'ok';
+}
+
+function initNotices() {
+  renderDataState();
+  refreshNotices();
+  setInterval(() => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    refreshNotices();
+  }, NOTICE_POLL_MS);
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'hidden') refreshNotices();
+    });
+  }
+}
+
+function calibTrainLabel(x, i) {
+  const atOrigin = x.j === 0;
+  const ref = atOrigin ? x.dep : x.at;
+  const mins = Math.max(0, Math.round((ref - simMinutes(nowSim())) * 10) / 10);
+  return '第' + (i + 1) + '班 · ' + (x.d.express ? '快车 · ' : '') + fmtHM(ref) + (atOrigin ? ' 发车' : ' 到站') + ' · ' + mins + ' 分';
+}
+
+function renderCalibTrains() {
+  const line = state.line;
+  const sel = $('#calibTrain');
+  if (!line || !sel) return [];
+  const dir = line.dirs[Number($('#calibDir') && $('#calibDir').value)];
+  if (!dir) { sel.innerHTML = '<option value="0">暂无方向</option>'; sel.disabled = true; return []; }
+  const expressOnly = !!($('#calibExpress') && $('#calibExpress').checked);
+  const list = nextArrivalsAt(dir, state.station, simMinutes(nowSim()), 3, expressOnly ? { only: 'express' } : {});
+  const prev = Number(sel.value) || 0;
+  sel.innerHTML = list.length
+    ? list.map((x, i) => '<option value="' + i + '">' + calibTrainLabel(x, i) + '</option>').join('')
+    : '<option value="0">接下来没有可校正列车</option>';
+  sel.disabled = !list.length;
+  if (list.length) sel.value = String(Math.min(prev, list.length - 1));
+  return list;
+}
+
 function renderCalib() {
   const line = state.line;
   if (!line) return;
@@ -602,6 +934,7 @@ function renderCalib() {
     expWrap.hidden = !hasExpress;
     if (!hasExpress) { const box = $('#calibExpress'); if (box) box.checked = false; }
   }
+  renderCalibTrains();
   const note = $('#calibNote');
   if (note) {
     if (remoteParts.length) {
@@ -612,7 +945,7 @@ function renderCalib() {
     } else if (syncEnabled() && state.remoteError) {
       note.textContent = '共享服务连接失败：' + state.remoteError + '；可先用本机校正';
     } else {
-      note.textContent = '看到站预报：选方向，填下一班还有几分钟；快车先勾“快车”；0 = 已到站';
+      note.textContent = '选方向和接下来 3 班中的一班，填它还有几分钟；0 = 已到站；勾“只看快车”可只列快车。';
     }
   }
   const mini = document.querySelector('.calibMini');
@@ -628,8 +961,9 @@ async function calibrationFromUI() {
   if (!raw) { const note = $('#calibNote'); if (note) note.textContent = '先填到站预报里的分钟数'; return; }
   let r;
   try {
-    const isExpress = !!($('#calibExpress') && $('#calibExpress').checked);
-    r = await applyCalibration(Number($('#calibDir').value), Number(raw), state.station, isExpress);
+    const expressOnly = !!($('#calibExpress') && $('#calibExpress').checked);
+    const pickIndex = Number($('#calibTrain') && $('#calibTrain').value) || 0;
+    r = await applyCalibration(Number($('#calibDir').value), Number(raw), state.station, expressOnly, pickIndex);
   } catch (e) {
     const note = $('#calibNote');
     if (note) note.textContent = '校正失败：' + ((e && e.message) || e);
@@ -643,9 +977,10 @@ async function calibrationFromUI() {
   eta.value = '';
   const note = $('#calibNote');
   if (note) {
+    const pickTxt = '第 ' + ((Number(r.pickIndex) || 0) + 1) + ' 班';
     const head = r.shared
-      ? '已共享：往 ' + r.dir + (r.express ? ' 快车' : '') + ' ' + (r.shift >= 0 ? '+' : '') + r.shift.toFixed(1) + ' 分 · ' + r.count + ' 条中位'
-      : '已重算：往 ' + r.dir + (r.express ? ' 快车' : '') + ' ' + (r.shift >= 0 ? '+' : '') + r.shift.toFixed(1) + ' 分 · 仅本机';
+      ? '已共享：往 ' + r.dir + (r.express ? ' 快车' : '') + ' · ' + pickTxt + ' ' + (r.shift >= 0 ? '+' : '') + r.shift.toFixed(1) + ' 分 · ' + r.count + ' 条中位'
+      : '已重算：往 ' + r.dir + (r.express ? ' 快车' : '') + ' · ' + pickTxt + ' ' + (r.shift >= 0 ? '+' : '') + r.shift.toFixed(1) + ' 分 · 仅本机';
     note.textContent = r.warning ? r.warning + ' · ' + head : head;
   }
 }
@@ -814,21 +1149,30 @@ function prepGeometry(line) {
 /* 每个停靠站停留约 20–25 秒；快车在跳停站不停 */
 function dwellFor(dir, i) {
   if (!dir || i <= 0 || i >= dir.offsets.length) return 0;
+  const st = state.line ? state.line.stations[dir.order[i]] : null;
+  if (st && stationEffect(state.line.name, st.name)) return 0;
   if (dir.dwells && Number.isFinite(dir.dwells[i])) return dir.dwells[i];
   const gap = dir.offsets[i] - dir.offsets[i - 1];
   if (!(gap > 0.02)) return 0;
-  if (dir.express && state.line) {
-    const st = state.line.stations[dir.order[i]];
-    if (st && !dir.stopSet.has(st.name)) return 0;
-  }
+  if (dir.express && st && !dir.stopSet.has(st.name)) return 0;
   return Math.min(0.42, gap * 0.35);
 }
 
 function originDwellFor(dir) {
+  if (state.line && dir) {
+    const st = state.line.stations[dir.order[0]];
+    if (st && stationEffect(state.line.name, st.name)) return 0;
+  }
   if (dir && dir.dwells && Number.isFinite(dir.dwells[0])) return dir.dwells[0];
   return dir ? ORIGIN_DWELL_MIN : 0;
 }
-function stationDwell(dir, j) { return j > 0 ? dwellFor(dir, j) : originDwellFor(dir); }
+function stationDwell(dir, j) {
+  if (state.line && dir) {
+    const st = state.line.stations[dir.order[j]];
+    if (st && stationEffect(state.line.name, st.name)) return 0;
+  }
+  return j > 0 ? dwellFor(dir, j) : originDwellFor(dir);
+}
 
 /* 快车与慢车同站同时停靠的修正（方案 B）：慢车占着站台时，快车这一站直接通过；
    起点站另作处理——慢车在起点停 1 分钟期间快车不该也停在同一个站台，于是把该班快车
@@ -838,6 +1182,10 @@ const ORIGIN_STAGGER = 0.3;   // 起点让位：慢车出站后至少再隔这�
 
 function dwellBase(dir, i) {
   if (!dir || i < 0 || i >= dir.offsets.length) return 0;
+  if (state.line) {
+    const st = state.line.stations[dir.order[i]];
+    if (st && stationEffect(state.line.name, st.name)) return 0;
+  }
   if (dir.dwells && Number.isFinite(dir.dwells[i])) return dir.dwells[i];
   if (i === 0) return originDwellFor(dir);
   const gap = dir.offsets[i] - dir.offsets[i - 1];
@@ -1187,6 +1535,13 @@ function renderMap() {
     if (selected) {
       g.appendChild(svgEl('circle', { cx: x, cy: y, r: 12, class: 'mapSelRing' }));
     }
+    const fx = stationEffect(line.name, st.name);
+    if (fx && fx !== 'suspended') {
+      g.appendChild(svgEl('circle', { cx: x, cy: y, r: 9.5, class: 'mapNoticeRing ' + fx }));
+      const fxText = svgEl('text', { x: x, y: y - 13, 'text-anchor': 'middle', class: 'mapNoticeText ' + fx });
+      fxText.textContent = fx === 'closed' ? '关' : '飞';
+      g.appendChild(fxText);
+    }
     g.appendChild(svgEl('circle', {
       cx: x, cy: y, r: transfer ? 5.6 : 3.6,
       class: transfer ? 'mapTransfer' : 'mapStation',
@@ -1271,6 +1626,7 @@ function svgPoint(evt) {
 /* ---------- 列车 ---------- */
 function activeTrains(line, dir, nowMin) {
   const out = [];
+  if (lineEffect(line.name)) return out;
   const deps = depsFor(dir);
   let cutoff = -Infinity;
   const rec = dirCalib(dir);
@@ -1298,6 +1654,13 @@ function updateTrains(now) {
   const layer = state.trainLayer;
   layer.innerHTML = '';
   state.trains = [];
+  if (lineEffect(line.name) === 'suspended') {
+    const hud = $('#hud');
+    if (hud) hud.innerHTML = lineBadgeHTML(line) + '<div class="hSub">' + line.stations.length + ' 站 · 官方公告：全线中断</div>';
+    const ft = $('#footTrains');
+    if (ft) ft.textContent = '0 列（官方公告全线中断）';
+    return;
+  }
   const variants = [];
   for (const dir of line.dirs) {
     if (ttUsable(dir)) {
@@ -1372,6 +1735,7 @@ function selectStation(i) {
   $('#stSelect').value = String(i);
   renderMap();
   renderPanel(true);
+  renderCalib();
   const hash = '#line=' + encodeURIComponent(state.line.name) + '&st=' + encodeURIComponent(state.line.stations[i].name);
   history.replaceState(null, '', hash);
 }
@@ -1421,6 +1785,21 @@ function renderPanel(force) {
   const nowMin = simMinutes(now);
   const el = $('#forecastPanel');
   if (!el) return;
+
+  const lineNotice = lineEffect(line.name);
+  const stationNotice = stationEffect(line.name, st.name);
+  if (lineNotice || stationNotice) {
+    const fx = lineNotice || stationNotice;
+    const n = activeNotices().find((x) => x.lineName === line.name &&
+      (fx === 'suspended' ? x.effect === 'suspended' : x.station === st.name && x.effect === fx));
+    el.innerHTML = '<div class="fcWrap"><section class="fcPanel fcNoticePanel">' +
+      '<div class="fcHead"><div class="fcTitle"><i></i>官方公告</div><div class="fcMeta">' +
+      (fx === 'suspended' ? '全线' : st.name) + '</div></div>' +
+      '<div class="fcNoticeBody"><div class="fcNoticeMain">' + (fx === 'suspended' ? line.name + ' ' : '') + noticeLabel(fx) + '</div>' +
+      (n ? '<div class="fcNoticeWhen">' + noticeWhen(n) + (n.title ? ' · ' + n.title : '') + '</div>' : '') +
+      '<div class="fcNoticeHint">按官方公告，' + (fx === 'suspended' ? '全线本次不显示列车位置和到站预报。' : '本站本次不显示到站预报。') + '</div></div></section></div>';
+    return;
+  }
 
   const labels = ['本次列车', '下一班', '第三班'];
   const renderDir = (dir) => {
@@ -1491,6 +1870,8 @@ function tick(force) {
     state.lastPanelSec = sec;
     renderPanel(force);
   }
+  const dm = Math.floor(Date.now() / 60000);
+  if (state.dataMin !== dm) { state.dataMin = dm; renderDataState(); }
 }
 
 /* ---------- 缩放 / 拖动 ---------- */
@@ -1703,6 +2084,16 @@ function bindUI() {
   if (calibEta) calibEta.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); calibrationFromUI(); } });
   const calibReset = $('#calibReset');
   if (calibReset) calibReset.addEventListener('click', clearCalibration);
+  const calibDir = $('#calibDir');
+  if (calibDir) calibDir.addEventListener('change', renderCalibTrains);
+  const calibExp = $('#calibExpress');
+  if (calibExp) calibExp.addEventListener('change', renderCalibTrains);
+  document.querySelectorAll('.calibQuick [data-eta]').forEach((b) => {
+    b.addEventListener('click', () => {
+      const eta = $('#calibEta');
+      if (eta) { eta.value = b.dataset.eta; eta.focus(); }
+    });
+  });
 
   document.querySelectorAll('[data-tool]').forEach((b) => {
     b.addEventListener('click', () => {
@@ -1794,8 +2185,10 @@ async function main() {
     state.data.lines.find((l) => l.code === '1') || state.data.lines[0];
   selectLine(line, wantSt);
   state.day = dayTypeOf(nowSim());
-  globalThis.__gz = { state, selectLine, selectStation, renderMap, renderPanel, nowSim, tick, trainPos, dwellFor, depsFor, activeTrains, stationDwell, originDwellFor, dirShift, dirAnchor, remoteFor, refreshRemote, nextArrivalsAt, applyCalibration, clearCalibration, renderCalib, todayKeyShanghai, dwellWith, ensureExp, offsetsOf, dwellBase, lineBadgeHTML, applyTheme, cycleTheme, jumpToTime, resetToNow, currentTimeInput, setSpeed, showModal, hideModal, hideAllModals, openSpeedModal, openTimeModal, openNetModal, attachTimetable, ttUsable };
+  globalThis.__gz = { state, selectLine, selectStation, renderMap, renderPanel, nowSim, tick, trainPos, dwellFor, depsFor, activeTrains, stationDwell, originDwellFor, dirShift, dirAnchor, remoteFor, refreshRemote, refreshStatus, renderStatus, normalizeStatus, activeStatus, statusLineInfo, statusWhen, normalizeNotices, activeNotices, noticeAt, stationEffect, lineEffect, noticeLabel, noticeWhen, refreshNotices, renderDataState, renderCalibTrains, calibrationInput, nextArrivalsAt, applyCalibration, clearCalibration, renderCalib, todayKeyShanghai, dwellWith, ensureExp, offsetsOf, dwellBase, lineBadgeHTML, applyTheme, cycleTheme, jumpToTime, resetToNow, currentTimeInput, setSpeed, showModal, hideModal, hideAllModals, openSpeedModal, openTimeModal, openNetModal, attachTimetable, ttUsable };
   tick(true);
+  initStatus();
+  initNotices();
   setInterval(() => tick(false), 250);
   if (syncEnabled()) {
     const pollMs = Number(SYNC.pollMs) || 30000;

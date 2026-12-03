@@ -18,7 +18,7 @@
   } catch (e) {}
 })();
 </script>
-<link rel="stylesheet" href="style.css?v=20261130i">
+<link rel="stylesheet" href="style.css?v=20261203c">
 </head>
 <body>
 <header class="top">
@@ -52,7 +52,11 @@
   <span>18 / 14 / 21 号线含快车</span>
   <span class="sep">·</span>
   <span id="dataVer">时刻表 --</span>
+  <span class="sep">·</span>
+  <span id="dataState" class="dataState" data-state="wait">公告加载中</span>
 </div>
+
+<div id="serviceAlert" class="serviceAlert" hidden role="status" aria-live="polite"></div>
 
 <div class="mobileBar">
   <label class="mbLine"><span>线路</span><select id="lineSelect" aria-label="选择线路"></select></label>
@@ -98,17 +102,29 @@
     <div class="calib">
       <div class="calibHead">
         <div class="calibTitle">实际校正</div>
-        <label id="calibExpressWrap" class="calibExpress" hidden><input type="checkbox" id="calibExpress"> 快车</label>
+        <label id="calibExpressWrap" class="calibExpress" hidden><input type="checkbox" id="calibExpress"> 只看快车</label>
         <span id="calibBadge" class="calibBadge" hidden>今日已校正</span>
         <div class="calibMini">仅本机 · 今日</div>
       </div>
       <div class="calibForm">
         <select id="calibDir" aria-label="校正方向"></select>
-        <input id="calibEta" type="number" min="0" max="30" step="0.5" inputmode="decimal" placeholder="分钟" aria-label="下一班还有几分钟">
+        <input id="calibEta" type="number" min="0" max="30" step="0.5" inputmode="decimal" placeholder="分钟" aria-label="选中列车还有几分钟">
         <button id="calibApply" class="calibBtn" type="button">重算</button>
         <button id="calibReset" class="calibClear" type="button" disabled>清除本机</button>
       </div>
-      <div id="calibNote" class="calibNote">看到站预报：选方向，填下一班还有几分钟；快车先勾“快车”；0 = 已到站</div>
+      <div class="calibTrainRow">
+        <select id="calibTrain" aria-label="校正哪一班"></select>
+      </div>
+      <div class="calibQuick" aria-label="快捷分钟">
+        <span>快捷</span>
+        <button type="button" data-eta="0">0</button>
+        <button type="button" data-eta="1">1</button>
+        <button type="button" data-eta="2">2</button>
+        <button type="button" data-eta="3">3</button>
+        <button type="button" data-eta="5">5</button>
+        <button type="button" data-eta="10">10</button>
+      </div>
+      <div id="calibNote" class="calibNote">选方向和接下来 3 班中的一班，填它还有几分钟；0 = 已到站；勾“只看快车”可只列快车。</div>
     </div>
 
     <div class="panelFoot">
@@ -135,6 +151,10 @@
     <p>点时间旁边的“1×”可以选 1×、60×、300×、600×，也可以填任意倍数。点“时刻”可以跳到今天任意时间：早于现在是回放，晚于现在是预测；“回到现在”恢复真实时间并回到 1×。时刻只改当天时间，工作日和周末仍按今天判断，所以不要拿它当跨日期时刻表。</p>
     <h2>为什么不是实时</h2>
     <p>广州地铁没有公开的车辆位置或 GTFS-RT 接口。官方仅在微信小程序里试点过“计划到站”，接口也已封禁。所以这里只能做到“运行图推演”，误差主要来自临时调度、加开、越行和晚点。</p>
+    <h2>官方状态和公告怎么来</h2>
+    <p>页面顶部会显示两类官方信息：一类是线路级实时状态（如 APM 运营调整、线路延误或中断），由本站的 Pages 接口每分钟向官方状态接口拉一次；另一类是官网新闻里的站级公告（如某站停止对外服务、列车不停站通过），每 5 分钟抓一次。顶部“公告 X 分钟前”是站级公告最近一次成功更新的时间，变成“公告更新失败”时页面会保留上一次内容；没有活动事件时显示“当前无官方运营事件”。</p>
+    <h2>站级公告会改什么</h2>
+    <p>规则解析优先：从公告正文里识别线路、车站、影响类型和起止时间，置信度不够就不改页面。命中后，地图上的受影响车站会加虚线标记，标注“关”或“飞”；该站不再显示到站预报，列车经过时也不停站；如果公告是全线中断，地图上暂时不画列车。公告过期或恢复后自动撤销。DeepSeek 只在规则没有命中、且官方状态里确实有活动事件时做兜底，输出还必须经过本站站点字典校验；它不会直接改运行图。</p>
     <h2>位置怎么算</h2>
     <p>每一段先按线路几何算出站间距离，再按计划运行时分生成一条速度曲线：出站加速、区间中段最快、进站减速，位置由这条曲线推进。广州地铁没有公开的实时速度，所以 tooltip 里的 km/h 也是推算值，不是实测速度；长区间按 160 km/h 封顶。18、22 号线列车标称最高 160 km/h，但页面显示的区间峰值通常低于 160：它是由该区间距离和计划运行时分反推的，不是车辆最高速度。</p>
     <h2>首末班前后为什么还有车</h2>
@@ -144,7 +164,7 @@
     <h2>到站预报怎么读</h2>
     <p>站点名下方是到站预报：按上行、下行分成两个板块，每个板块单独列出该方向未来三班，显示快车标记、倒计时和到站钟点。第一行是最近一班，左侧有红线标记；起点站待发的车标“始发”，终点站到达的车标“已到站”。如果地图上有一列快车停在站里，先看它的方向，再看同方向那个板块。</p>
     <h2>实际校正怎么用</h2>
-    <p>看到站预报“往 X 方向 还有 N 分钟”时，在右侧“实际校正”里选同一方向，填 N，点“重算”。如果这班是快车，先勾选“快车”；快车和普通车分开校正，互不覆盖。程序把这班车的模型到站时间对齐到 N，并把该类型今天这班及之后的班次整体平移；该站倒计时从这班开始，到站早于这班的同类型列车会从地图上隐去，发车早但到站晚的慢车仍保留。填 0 表示已经到站。没开共享时只影响本机当前线路的今天，换线或第二天自动失效；开了共享会同步给其他访客。它是一次观测修正，不会变成实时定位，也不能还原区间里的逐段晚点。</p>
+    <p>看到站预报后，在右侧“实际校正”里选方向，再选“接下来 3 班”中的具体一班，填它还有几分钟，点“重算”。列表会标出普通车/快车和预计到站（或始发发车）时间；勾“只看快车”可以只列快车。快捷按钮 0/1/2/3/5/10 可以直接填分钟，0 表示已经到站。程序把选中那一班的模型到站时间对齐到你填的分钟，并把该类型今天这班及之后的班次整体平移；该站倒计时从这班开始，到站早于这班的同类型列车会从地图上隐去，发车早但到站晚的慢车仍保留。没开共享时只影响本机当前线路的今天，换线或第二天自动失效；开了共享会同步给其他访客。它是一次观测修正，不会变成实时定位，也不能还原区间里的逐段晚点。</p>
     <h2>共享校正怎么同步</h2>
     <p>如果配置了 Cloudflare Pages 共享服务，点“重算”后会把“模型到站时间”和“到站预报实际分钟”的差值提交到服务端；服务端按同一条线、同一方向、最近 45 分钟内的报告取中位数，其他访客打开页面会自动拉到这个平移量。共享服务只保存线路、方向、站点编号、时间差和匿名 IP 哈希，不保存原始 IP；同一 IP 一分钟最多提交 3 条。没配置共享服务时，校正只写本机 localStorage，别人看不到。</p>
     <h2>快车怎么处理</h2>
@@ -161,6 +181,8 @@
       <li><b>yqyoyo21/metro</b> — 单文件时刻表推演思路</li>
       <li><b>广州地铁官方快车时刻表</b> — 周末 14 / 21 号线快车停站与班次</li>
       <li><b><a href="https://cs.gzmtr.com/ckfw/xlu_2020/202607/W020260730790807544115.png" target="_blank" rel="noopener">广州地铁官网线网示意图</a></b> — “线网”里预览的官方线网图</li>
+      <li><b><a href="https://www.gzmtr.com/gywm/xwzx/gsxw.htm" target="_blank" rel="noopener">广州地铁官网新闻</a></b> — 站级公告来源，经 `/api/notices` 解析后显示</li>
+      <li><b>广州地铁官方运营状态接口</b> — 线路级延误/中断状态，经 `/api/status` 代理后显示</li>
     </ul>
     <p class="fine">本页只做演示，不用于出行决策。广州地铁标志与线网示意图仅用于识别和预览，版权归广州地铁所有，本页与广州地铁官方无关。数据版本见左下角。</p>
   </div>
@@ -221,13 +243,13 @@
         <button id="netClose" class="ghostBtn round" title="关闭">×</button>
       </div>
     </div>
-    <div id="netViewport" class="netViewport"><img id="netImg" src="network-map.webp?v=20261130i" alt="广州地铁线网示意图" loading="lazy" decoding="async"></div>
+    <div id="netViewport" class="netViewport"><img id="netImg" src="network-map.webp?v=20261203c" alt="广州地铁线网示意图" loading="lazy" decoding="async"></div>
     <div class="netFoot">图片来源：广州地铁官网 · <a href="https://cs.gzmtr.com/ckfw/xlu_2020/202607/W020260730790807544115.png" target="_blank" rel="noopener">查看 5800×5800 原图</a> · 页面显示 5800×5800 高质量压缩版</div>
   </div>
 </div>
 
 <script src="sync-config.js"></script>
 <script src="sync.js"></script>
-<script src="app.js?v=20261130i"></script>
+<script src="app.js?v=20261203c"></script>
 </body>
 </html>

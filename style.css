@@ -72,7 +72,26 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
   background:var(--notice-bg);border-bottom:1px solid var(--line);
 }
 .notice b{color:var(--notice-strong);font-weight:700}
+.dataState{font-variant-numeric:tabular-nums;cursor:help}
+.dataState[data-state="error"]{color:var(--accent)}
+.dataState[data-state="stale"]{color:var(--express)}
+.dataState[data-state="off"]{color:var(--dim2)}
 .dot{width:5px;height:5px;border-radius:50%;background:var(--express);flex:0 0 auto}
+.serviceAlert{
+  flex:0 0 auto;margin:0 18px 8px;padding:6px 10px;border:1px solid var(--line);
+  border-left:3px solid var(--accent);border-radius:3px;background:var(--panel);
+}
+.serviceAlert[hidden]{display:none}
+.saHead{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:3px}
+.saTitle{font-size:10px;font-weight:800;color:var(--accent);letter-spacing:.3px}
+.saMeta{font-size:9px;color:var(--dim2);white-space:nowrap}
+.saRow{display:flex;align-items:center;gap:7px;padding:3px 0;border-top:1px dashed var(--line);font-size:11px;line-height:1.4}
+.saLine{flex:0 0 auto;background:var(--c);color:#fff;padding:1px 5px;border-radius:2px;font-size:9px;font-weight:800;white-space:nowrap}
+.saText{flex:0 0 auto;color:var(--txt);font-weight:700}
+.saWhen{color:var(--dim);font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.saNormal{font-size:10.5px;color:var(--dim);padding:2px 0 1px}
+
+
 .sep{opacity:.35}
 
 .shell{
@@ -204,6 +223,13 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
 .calibBadge[hidden]{display:none}
 .calibMini{margin-left:auto;font-size:8.5px;color:var(--dim2);white-space:nowrap}
 .calibForm{display:flex;gap:5px;align-items:center}
+.calibTrainRow{display:flex;margin-top:5px}
+#calibTrain{width:100%;min-width:0;background:var(--input-bg);border:1px solid var(--line-strong);border-radius:3px;padding:6px 5px;font-size:10.5px;color:var(--txt);outline:none}
+#calibTrain:focus,#calibDir:focus{border-color:var(--accent)}
+.calibQuick{display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin-top:5px}
+.calibQuick>span{font-size:8.5px;color:var(--dim2);margin-right:1px}
+.calibQuick button{background:transparent;border:1px solid var(--line-strong);border-radius:3px;color:var(--dim);font-size:9px;line-height:1;padding:4px 6px;cursor:pointer}
+.calibQuick button:hover{border-color:var(--accent);color:var(--accent)}
 #calibDir{flex:1;min-width:0;background:var(--input-bg);border:1px solid var(--line-strong);border-radius:3px;padding:6px 5px;font-size:10.5px;color:var(--txt);outline:none}
 #calibEta{width:58px;flex:0 0 auto;background:var(--input-bg);border:1px solid var(--line-strong);border-radius:3px;padding:6px 5px;font-size:10.5px;color:var(--txt);outline:none;font-variant-numeric:tabular-nums}
 #calibDir:focus,#calibEta:focus{border-color:var(--accent)}
@@ -272,6 +298,9 @@ body.locked{overflow:hidden}
   .ghostBtn.round{width:29px;height:29px}
   #themeBtn{min-width:40px;padding:5px 6px;font-size:10px}
   .notice{padding:5px 13px;font-size:10px}
+  .serviceAlert{margin:0 8px 6px;padding:5px 8px}
+  .saRow{font-size:10px;gap:5px}
+  .saWhen{font-size:9px}
   .deskOnly{display:none}
   .mobileBar{display:flex;align-items:center;gap:6px;padding:6px 8px;background:var(--top-bg);border-bottom:1px solid var(--line)}
   .mbLine{display:flex;align-items:center;gap:6px;flex:1;min-width:0}
@@ -314,7 +343,9 @@ body.locked{overflow:hidden}
   .calibNote{font-size:8.5px;margin-top:4px}
   .calibForm{gap:4px}
   #calibEta{width:50px;padding:5px 4px}
-  #calibDir{padding:5px 4px;font-size:10px}
+  #calibDir,#calibTrain{padding:5px 4px;font-size:10px}
+  .calibQuick{gap:3px}
+  .calibQuick button{padding:3px 5px;font-size:8.5px}
   .calibBtn,.calibClear{padding:5px 6px;font-size:9.5px}
   .modalCard{padding:18px}
   .modal{padding:8px}
@@ -331,4 +362,28 @@ body.locked{overflow:hidden}
   #clock{font-size:16px}
   .ghostBtn.round{width:27px;height:27px}
   .railSwatch{width:34px;height:32px}
+}
+
+/* 官方站点公告 */
+.mapNoticeRing{fill:none;stroke-width:2;stroke-dasharray:4 3;pointer-events:none}
+.mapNoticeRing.closed{stroke:#c8102e}
+.mapNoticeRing.skip{stroke:#d9821a}
+.mapNoticeText{font-size:9px;font-weight:700;pointer-events:none}
+.mapNoticeText.closed{fill:#c8102e}
+.mapNoticeText.skip{fill:#b06d12}
+:root[data-theme="dark"] .mapNoticeRing.closed{stroke:#ff596c}
+:root[data-theme="dark"] .mapNoticeRing.skip{stroke:#f0a13a}
+:root[data-theme="dark"] .mapNoticeText.closed{fill:#ff8a98}
+:root[data-theme="dark"] .mapNoticeText.skip{fill:#f0b35a}
+.saNotice .saText{color:var(--accent);font-weight:600}
+.fcNoticePanel{border-color:var(--fc-line)}
+.fcNoticeBody{padding:10px 12px 11px}
+.fcNoticeMain{font-size:14px;font-weight:700;color:var(--fc-red)}
+.fcNoticeWhen{font-size:10px;color:var(--fc-dim);margin-top:4px;line-height:1.5}
+.fcNoticeHint{font-size:9px;color:var(--fc-dim);margin-top:7px}
+@media (max-width:820px){
+  .fcNoticeBody{padding:9px 10px}
+  .fcNoticeMain{font-size:13px}
+  .fcNoticeWhen{font-size:9px}
+  .fcNoticeHint{font-size:8.5px}
 }
