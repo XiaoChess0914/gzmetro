@@ -1,0 +1,8 @@
+{
+  "name": "gzmetro-notices-fetcher",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "fetch-notices": "node github-notices-fetch.mjs"
+  }
+}

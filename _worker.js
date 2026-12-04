@@ -1,5 +1,5 @@
 /* 广州地铁共享校正 API + 官方公告解析：Cloudflare Pages 高级模式 _worker.js
-   同域路径：/api/health、/api/reports、/api/status、/api/notices；其余请求交给静态资源。 */
+   同域路径：/api/health、/api/reports、/api/status、/api/notices、/api/notices/import、/api/notices/refresh；其余请求交给静态资源。 */
 const W = 45 * 60 * 1000;
 const RATE_WINDOW = 60 * 1000;
 const RATE_MAX = 3;
@@ -7,7 +7,7 @@ const RATE_MAX = 3;
 const cors = (env) => ({
   'Access-Control-Allow-Origin': (env && env.ALLOW_ORIGIN) || '*',
   'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type',
+  'Access-Control-Allow-Headers': 'Content-Type,Authorization',
   'Access-Control-Max-Age': '86400',
   'Cache-Control': 'no-store',
 });
@@ -551,11 +551,11 @@ function parseNoticeDoc(html, url, index, nowParts) {
   return out;
 }
 
-async function fetchNoticeList() {
+async function fetchNoticeList(timeoutMs = 4000) {
   const res = await fetchWithTimeout(OFFICIAL_NEWS, {
     headers: NEWS_HEADERS,
     cf: { cacheTtl: 120, cacheEverything: true },
-  }, 4000);
+  }, timeoutMs);
   if (!res.ok) throw new Error('公告列表 ' + res.status);
   const html = await res.text();
   const links = [];
@@ -573,12 +573,12 @@ async function fetchNoticeList() {
   return links;
 }
 
-async function fetchNoticeDetail(item) {
+async function fetchNoticeDetail(item, timeoutMs = 2500) {
   try {
     const res = await fetchWithTimeout(item.href, {
       headers: NEWS_HEADERS,
       cf: { cacheTtl: 300, cacheEverything: true },
-    }, 2500);
+    }, timeoutMs);
     if (!res.ok) return null;
     return await res.text();
   } catch { return null; }
@@ -643,30 +643,104 @@ async function fallbackNotices(env, request) {
   } catch { return []; }
 }
 
-async function getNotices(env, request) {
-  if (noticeCache.data && Date.now() - noticeCache.at < NOTICE_WINDOW_MS) return json(noticeCache.data, 200, env);
+async function readNoticesFromDb(env) {
+  if (!env || !env.DB) return null;
+  try {
+    const r = await env.DB.prepare(
+      'SELECT line_name,station,effect,start_at,end_at,title,source,confidence,updated_at FROM notices WHERE end_at>? ORDER BY start_at ASC LIMIT 80'
+    ).bind(Date.now() - 6 * 3600 * 1000).all();
+    const rows = (r && r.results) || [];
+    const items = rows.map((x) => ({
+      lineName: String(x.line_name || ''),
+      station: String(x.station || ''),
+      effect: String(x.effect || ''),
+      start: Number(x.start_at) || 0,
+      end: Number(x.end_at) || 0,
+      title: String(x.title || ''),
+      source: 'cache',
+      confidence: Number(x.confidence) || 0,
+    })).filter((x) => x.lineName && x.effect && x.start && x.end);
+    if (!items.length) return null;
+    const updatedAt = Math.max(0, ...rows.map((x) => Number(x.updated_at) || 0));
+    return { items, updatedAt, stale: Date.now() - updatedAt > 15 * 60 * 1000 };
+  } catch { return null; }
+}
+
+async function writeNoticesToDb(env, items) {
+  if (!env || !env.DB) return false;
+  const stmts = [env.DB.prepare('DELETE FROM notices')];
+  const now = Date.now();
+  for (const x of (items || [])) {
+    stmts.push(env.DB.prepare(
+      'INSERT INTO notices (line_name,station,effect,start_at,end_at,title,source,confidence,updated_at) VALUES (?,?,?,?,?,?,?,?,?)'
+    ).bind(x.lineName, x.station || '', x.effect, x.start, x.end, x.title || '', x.source || 'official', Number(x.confidence) || 0, now));
+  }
+  await env.DB.batch(stmts);
+  return true;
+}
+
+function cleanNoticeItems(items) {
+  return (Array.isArray(items) ? items : []).map((x) => ({
+    lineName: String((x && x.lineName) || '').trim(),
+    station: String((x && x.station) || '').trim(),
+    effect: ['closed', 'skip', 'suspended'].includes(x && x.effect) ? x.effect : '',
+    start: Number(x && x.start) || 0,
+    end: Number(x && x.end) || 0,
+    title: String((x && x.title) || '').trim(),
+    source: String((x && x.source) || '').trim(),
+    confidence: Number(x && x.confidence) || 0,
+  })).filter((x) => x.lineName && x.effect && x.start && x.end && x.end > Date.now() - 6 * 3600 * 1000)
+    .sort((a, b) => a.start - b.start)
+    .slice(0, 40);
+}
+
+async function crawlViaRelay(env) {
+  const url = String(env.NOTICE_RELAY_URL || '').trim();
+  const token = String(env.NOTICE_RELAY_TOKEN || '').trim();
+  if (!url) return { items: [], links: 0, detailRows: 0, listError: '未配置 NOTICE_RELAY_URL', aiUsed: false, aiError: '' };
+  const headers = { Accept: 'application/json' };
+  if (token) {
+    headers.Authorization = 'Bearer ' + token;
+    headers['X-Notice-Token'] = token;
+  }
+  try {
+    const relayTimeout = Math.max(3000, Number(env.NOTICE_RELAY_TIMEOUT_MS) || 25000);
+    const res = await fetchWithTimeout(url, { headers, cf: { cacheTtl: 0 } }, relayTimeout);
+    if (!res.ok) return { items: [], links: 0, detailRows: 0, listError: '国内中转 HTTP ' + res.status, aiUsed: false, aiError: '' };
+    let data;
+    try { data = await res.json(); } catch { return { items: [], links: 0, detailRows: 0, listError: '国内中转返回不是 JSON', aiUsed: false, aiError: '' }; }
+    if (!data || data.ok === false) return { items: [], links: 0, detailRows: 0, listError: String((data && data.error) || '国内中转返回异常'), aiUsed: false, aiError: '' };
+    const items = cleanNoticeItems(data.items);
+    return {
+      items,
+      links: Number(data.links) || 0,
+      detailRows: Number(data.detailRows) || (items.length ? 1 : 0),
+      listError: String(data.listError || ''),
+      aiUsed: !!data.aiUsed,
+      aiError: String(data.aiError || ''),
+    };
+  } catch (e) {
+    return { items: [], links: 0, detailRows: 0, listError: '国内中转不可达：' + String(e && e.message || e), aiUsed: false, aiError: '' };
+  }
+}
+
+async function crawlNotices(env, request) {
+  if (String(env.NOTICE_RELAY_URL || '').trim()) return crawlViaRelay(env);
   const index = await getStationIndex(env, request);
   const nowParts = shanghaiNowParts();
+  const listTimeout = Math.max(1000, Number(env.NOTICE_LIST_TIMEOUT_MS) || 4000);
+  const detailTimeout = Math.max(1000, Number(env.NOTICE_DETAIL_TIMEOUT_MS) || 2500);
   let links = [];
   let listError = '';
-  try { links = await fetchNoticeList(); } catch (err) { listError = String(err && err.message || err); }
-  const details = await Promise.all(links.map((x) => fetchNoticeDetail(x)));
+  try { links = await fetchNoticeList(listTimeout); } catch (err) { listError = String(err && err.message || err); }
+  if (listError) return { items: [], links: 0, detailRows: 0, listError, aiUsed: false, aiError: '' };
+  const details = await Promise.all(links.map((x) => fetchNoticeDetail(x, detailTimeout)));
+  const detailRows = details.filter(Boolean).length;
   const items = [];
   for (let i = 0; i < links.length; i++) {
     const html = details[i];
     if (!html) continue;
     for (const it of parseNoticeDoc(html, links[i].href, index, nowParts)) items.push(it);
-  }
-  const detailRows = details.filter(Boolean).length;
-  if (listError && !items.length) {
-    const fb = await fallbackNotices(env, request);
-    if (fb.length) return json({ ok: true, service: 'gzmetro-notices', updatedAt: Date.now(), listError, cached: true, items: fb }, 200, env);
-    return json({ ok: false, error: '官方公告列表暂时抓取失败：' + listError }, 502, env);
-  }
-  if (links.length && !detailRows) {
-    const fb = await fallbackNotices(env, request);
-    if (fb.length) return json({ ok: true, service: 'gzmetro-notices', updatedAt: Date.now(), cached: true, items: fb }, 200, env);
-    return json({ ok: false, error: '官方公告正文暂时抓取失败，稍后重试' }, 502, env);
   }
   let aiUsed = false;
   let aiError = '';
@@ -680,21 +754,58 @@ async function getNotices(env, request) {
       items.push(...ai.items);
     }
   }
-  const clean = items
-    .filter((x) => x.start && x.end && x.end > Date.now() - 6 * 3600 * 1000)
-    .sort((a, b) => a.start - b.start)
-    .slice(0, 40);
-  const data = {
-    ok: true,
-    service: 'gzmetro-notices',
-    updatedAt: Date.now(),
-    listError,
-    aiUsed,
-    aiError,
-    items: clean,
-  };
-  noticeCache = { at: Date.now(), data };
-  return json(data, 200, env);
+  const clean = cleanNoticeItems(items);
+  return { items: clean, links: links.length, detailRows, listError, aiUsed, aiError };
+}
+
+async function getNotices(env, request) {
+  const db = await readNoticesFromDb(env);
+  if (db && db.items.length) {
+    return json({ ok: true, service: 'gzmetro-notices', updatedAt: db.updatedAt, cached: true, stale: db.stale, items: db.items }, 200, env);
+  }
+  const fb = await fallbackNotices(env, request);
+  if (fb.length) {
+    return json({ ok: true, service: 'gzmetro-notices', updatedAt: Date.now(), cached: true, items: fb }, 200, env);
+  }
+  return json({ ok: false, error: '后台公告缓存为空，等待定时任务刷新' }, 503, env);
+}
+
+async function importNotices(env, request) {
+  const secret = String(env.NOTICE_IMPORT_SECRET || '');
+  if (!secret) return json({ ok: false, error: '未配置 NOTICE_IMPORT_SECRET' }, 503, env);
+  if (request.headers.get('Authorization') !== 'Bearer ' + secret) return json({ ok: false, error: 'unauthorized' }, 401, env);
+  if (!env.DB) return json({ ok: false, error: 'D1 未绑定' }, 503, env);
+  let body;
+  try { body = await request.json(); } catch { return json({ ok: false, error: '请求体不是 JSON' }, 400, env); }
+  if (!body || !Array.isArray(body.items)) return json({ ok: false, error: 'items 必须是数组' }, 400, env);
+  if (body.items.length > 100) return json({ ok: false, error: '一次最多导入 100 条' }, 413, env);
+  const items = cleanNoticeItems(body.items);
+  try {
+    const written = await writeNoticesToDb(env, items);
+    return json({ ok: true, service: 'gzmetro-notices', count: items.length, received: body.items.length, written, source: String(body.source || 'github-actions') }, 200, env);
+  } catch (e) {
+    return json({ ok: false, error: String(e && e.message || e) }, 502, env);
+  }
+}
+
+async function refreshNotices(env, request) {
+  const secret = String(env.NOTICE_REFRESH_SECRET || '');
+  if (!secret) return json({ ok: false, error: '未配置 NOTICE_REFRESH_SECRET' }, 503, env);
+  if (request.headers.get('Authorization') !== 'Bearer ' + secret) return json({ ok: false, error: 'unauthorized' }, 401, env);
+  if (!env.DB) return json({ ok: false, error: 'D1 未绑定' }, 503, env);
+  try {
+    const crawl = await crawlNotices(env, request);
+    if (crawl.listError && !crawl.items.length) return json({ ok: false, error: '官方公告列表抓取失败：' + crawl.listError }, 502, env);
+    if (crawl.links && !crawl.detailRows) return json({ ok: false, error: '官方公告正文抓取失败' }, 502, env);
+    if (!crawl.items.length) {
+      const cleared = await writeNoticesToDb(env, []);
+      return json({ ok: true, count: 0, written: cleared, listError: crawl.listError, aiUsed: crawl.aiUsed, aiError: crawl.aiError }, 200, env);
+    }
+    const written = await writeNoticesToDb(env, crawl.items);
+    return json({ ok: true, count: crawl.items.length, written, listError: crawl.listError, aiUsed: crawl.aiUsed, aiError: crawl.aiError }, 200, env);
+  } catch (e) {
+    return json({ ok: false, error: String(e && e.message || e) }, 502, env);
+  }
 }
 
 /* ---------- API 入口 ---------- */
@@ -713,6 +824,14 @@ async function handleApi(request, env) {
   if (p === '/api/status') {
     if (request.method !== 'GET') return json({ ok: false, error: '方法不支持' }, 405, env);
     return getStatus(env);
+  }
+  if (p === '/api/notices/import') {
+    if (request.method !== 'POST') return json({ ok: false, error: '方法不支持' }, 405, env);
+    return importNotices(env, request);
+  }
+  if (p === '/api/notices/refresh') {
+    if (request.method !== 'POST') return json({ ok: false, error: '方法不支持' }, 405, env);
+    return refreshNotices(env, request);
   }
   if (p === '/api/notices') {
     if (request.method !== 'GET') return json({ ok: false, error: '方法不支持' }, 405, env);
@@ -737,6 +856,14 @@ export const __test = {
   effectFromText,
   parseNoticeDoc,
   getStationIndex,
+  readNoticesFromDb,
+  writeNoticesToDb,
+  crawlNotices,
+  crawlViaRelay,
+  cleanNoticeItems,
+  getNotices,
+  importNotices,
+  refreshNotices,
   aiExtract,
   handleApi,
 };
