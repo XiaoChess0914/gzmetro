@@ -805,7 +805,7 @@ function noticeWhen(n) {
 
 async function requestNotices(url) {
   const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = setTimeout(() => { if (ctrl) ctrl.abort(); }, 15000);
+  const timer = setTimeout(() => { if (ctrl) ctrl.abort(); }, 8000);
   try {
     const r = await fetch(url, { headers: { Accept: 'application/json' }, signal: ctrl ? ctrl.signal : undefined });
     if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -831,7 +831,7 @@ async function refreshNotices() {
     state.noticesUpdatedAt = Date.now();
   } catch (e) {
     if (state.noticesSeq !== seq) return state.notices;
-    state.noticesError = e && e.message ? e.message : String(e);
+    state.noticesError = e && e.name === 'AbortError' ? '公告请求超时' : (e && e.message ? e.message : String(e));
   }
   renderDataState();
   renderStatus();

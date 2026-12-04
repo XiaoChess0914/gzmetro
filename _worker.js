@@ -15,6 +15,15 @@ const json = (data, status, env) => new Response(JSON.stringify(data), {
   status: status || 200,
   headers: Object.assign({ 'Content-Type': 'application/json; charset=utf-8' }, cors(env)),
 });
+async function fetchWithTimeout(url, options, ms) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  try {
+    return await fetch(url, Object.assign({}, options || {}, { signal: ctrl.signal }));
+  } finally {
+    clearTimeout(timer);
+  }
+}
 const today = () => new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
 const hash = async (s) => {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
@@ -364,10 +373,10 @@ function parseNoticeDoc(html, url, index, nowParts) {
 }
 
 async function fetchNoticeList() {
-  const res = await fetch(OFFICIAL_NEWS, {
+  const res = await fetchWithTimeout(OFFICIAL_NEWS, {
     headers: { 'User-Agent': 'Mozilla/5.0 (compatible; gzmetro-pages/1.0)' },
     cf: { cacheTtl: 120, cacheEverything: true },
-  });
+  }, 2500);
   if (!res.ok) throw new Error('公告列表 ' + res.status);
   const html = await res.text();
   const links = [];
@@ -387,10 +396,10 @@ async function fetchNoticeList() {
 
 async function fetchNoticeDetail(item) {
   try {
-    const res = await fetch(item.href, {
+    const res = await fetchWithTimeout(item.href, {
       headers: { 'User-Agent': 'Mozilla/5.0 (compatible; gzmetro-pages/1.0)' },
       cf: { cacheTtl: 300, cacheEverything: true },
-    });
+    }, 1800);
     if (!res.ok) return null;
     return await res.text();
   } catch { return null; }
@@ -405,7 +414,7 @@ async function aiExtract(env, index, text) {
     '每一条都必须给出一条 quote：公告正文中能直接找到的原句，句子里要同时出现站名和影响类型。' +
     '找不到原句就不要输出。输出格式：{"items":[{"lineName":"APM","station":"海心沙","effect":"skip","start":"2026-12-04 18:00","end":"2026-12-14 23:59","quote":"公告原句","confidence":0.9}]}';
   const user = '站点字典：' + names + '\n公告正文：' + text.slice(0, 6000);
-  const res = await fetch(AI_URL, {
+  const res = await fetchWithTimeout(AI_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + env.DEEPSEEK_API_KEY },
     body: JSON.stringify({
@@ -414,7 +423,7 @@ async function aiExtract(env, index, text) {
       response_format: { type: 'json_object' },
       messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
     }),
-  });
+  }, 2500);
   if (!res.ok) return { items: [], used: true, error: 'AI ' + res.status };
   let data;
   try { data = await res.json(); } catch { return { items: [], used: true, error: 'AI 返回格式异常' }; }
@@ -460,7 +469,9 @@ async function getNotices(env, request) {
     if (!html) continue;
     for (const it of parseNoticeDoc(html, links[i].href, index, nowParts)) items.push(it);
   }
-  if (listError && !items.length) return json({ ok: false, error: '公告列表抓取失败：' + listError }, 502, env);
+  const detailRows = details.filter(Boolean).length;
+  if (listError && !items.length) return json({ ok: false, error: '官方公告列表暂时抓取失败：' + listError }, 502, env);
+  if (links.length && !detailRows) return json({ ok: false, error: '官方公告正文暂时抓取失败，稍后重试' }, 502, env);
   let aiUsed = false;
   let aiError = '';
   if (!items.length && env.DEEPSEEK_API_KEY) {
