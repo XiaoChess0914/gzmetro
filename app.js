@@ -710,20 +710,27 @@ function renderStatus() {
     '<span class="saText">' + esc((n.station ? n.station + ' ' : '') + noticeLabel(n.effect)) + '</span>' +
     '<span class="saWhen">' + esc(noticeWhen(n)) + '</span></div>');
   const rows = noticeRows.concat(statusRows);
+  const noticeLinked = !!(SYNC && SYNC.base);
+  const noticePending = noticeLinked && !state.noticesOk && !state.noticesError;
+  const failed = !!(state.statusError || state.noticesError);
+  const meta = failed ? '更新失败，稍后重试' : (noticePending ? '公告加载中' : '自动更新');
+  const head = '<div class="saHead"><span class="saTitle">官方运营状态</span><span class="saMeta">' + meta + '</span></div>';
   if (!rows.length) {
-    if (!state.statusOk && !state.noticesOk) {
+    if (!state.statusOk && !state.noticesOk && !state.noticesError) {
       el.hidden = true;
       el.innerHTML = '';
       return;
     }
+    let normal = '当前无官方运营事件';
+    if (noticePending) normal = '公告加载中…';
+    else if (state.noticesError) normal = '公告更新失败，稍后重试';
+    else if (state.statusError) normal = '状态更新失败，稍后重试';
     el.hidden = false;
-    el.innerHTML = '<div class="saHead"><span class="saTitle">官方运营状态</span><span class="saMeta">' +
-      (state.statusError ? '状态更新失败，显示上次' : '自动更新') + '</span></div><div class="saNormal">当前无官方运营事件</div>';
+    el.innerHTML = head + '<div class="saNormal">' + normal + '</div>';
     return;
   }
   el.hidden = false;
-  el.innerHTML = '<div class="saHead"><span class="saTitle">官方运营状态</span><span class="saMeta">' +
-    (state.statusError ? '状态更新失败，显示上次' : '自动更新') + '</span></div><div class="saRows">' + rows.join('') + '</div>';
+  el.innerHTML = head + '<div class="saRows">' + rows.join('') + '</div>';
 }
 
 function initStatus() {
@@ -818,7 +825,7 @@ async function refreshNotices() {
   try {
     const raw = await requestNotices(String(SYNC.base).replace(/\/+$/, '') + '/notices');
     if (state.noticesSeq !== seq) return state.notices;
-    state.notices = activeNotices(normalizeNotices(raw));
+    state.notices = normalizeNotices(raw);
     state.noticesOk = true;
     state.noticesError = '';
     state.noticesUpdatedAt = Date.now();
