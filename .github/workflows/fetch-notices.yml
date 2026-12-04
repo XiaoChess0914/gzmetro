@@ -1,0 +1,26 @@
+name: Fetch official metro notices
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: gzmetro-fetch-notices
+  cancel-in-progress: false
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Fetch and import notices
+        env:
+          NOTICE_IMPORT_URL: https://gzmetro-live-0914.pages.dev/api/notices/import
+          NOTICE_IMPORT_SECRET: ${{ secrets.NOTICE_IMPORT_SECRET }}
+          NOTICE_LIST_TIMEOUT_MS: '20000'
+          NOTICE_DETAIL_TIMEOUT_MS: '15000'
+        run: node github-notices-fetch.mjs
