@@ -15,6 +15,8 @@ const THEME_MODES = ['system', 'light', 'dark'];
 const SYNC = (typeof window !== 'undefined' && window.GZSync) || null;
 const STATUS_POLL_MS = 60000;
 const NOTICE_POLL_MS = 5 * 60 * 1000;
+const NOTICE_RETRY_MS = 30 * 1000;
+let noticeTimer = null;
 const OFFICIAL_STATUS_URL = 'https://apppax.gzmtr.cn/app/message/getPrmMessageList';
 const STATUS_LABELS = { 1: '运营调整', 2: '延误', 3: '中断', 4: '出入口限制' };
 const STATUS_LINE_ALIASES = { '3N': '三北线', '30': '三北线', '14Z': '十四号线(知识城)', '32': '十四号线(知识城)' };
@@ -69,6 +71,13 @@ function fmtHM(min) {
   const t = ((Math.round(min) % 1440) + 1440) % 1440;
   const h = Math.floor(t / 60), m = t % 60;
   return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0');
+}
+function fmtHMS(min) {
+  const total = Math.round(min * 60);
+  const sec = ((total % 60) + 60) % 60;
+  const t = ((Math.floor(total / 60) % 1440) + 1440) % 1440;
+  const h = Math.floor(t / 60), m = t % 60;
+  return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0') + ':' + String(sec).padStart(2, '0');
 }
 function fmtClock(d) {
   return [d.getHours(), d.getMinutes(), d.getSeconds()].map((x) => String(x).padStart(2, '0')).join(':');
@@ -249,12 +258,18 @@ function dirAnchor(dir, stationIdx) {
    同一方向、同一停靠站的到站时间如果贴得太近，就把普通车整体前后挪开，
    快车时刻保持不动（公开时刻更可信）。只影响普通车，最多挪 2 分钟。 */
 const MIN_EXPRESS_GAP = 2.0;
+
+/* 没有逐班图的线路，周末也按工作日排：首末班和发车间隔都取工作日。 */
+function fallbackDay() {
+  return state.day === 'weekend' ? 'weekday' : state.day;
+}
+
 function spaceLocalDeps(dir, deps) {
   if (dir.express || !dir.expDirs || !dir.expDirs.length || !state.line) return deps;
   const exps = [];
   for (const ed of dir.expDirs) {
     const list = ed.depsExplicit
-      ? (ed.depsExplicit[state.day] || ed.depsExplicit.weekday || [])
+      ? (ed.depsExplicit[fallbackDay()] || ed.depsExplicit.weekday || [])
       : [];
     for (const dep of list) exps.push({ ed, dep });
   }
@@ -303,12 +318,12 @@ function depsFor(dir, opts = {}) {
   const key = (dir.express ? 'E|' : 'L|') + state.line.id + '|' + (dir.tt ? 'T' + dir.tripNo + '|' : '') + dir.to + '|' + state.day + '|S' + shift.toFixed(3);
   if (depCache.has(key)) return depCache.get(key);
   if (dir.depsExplicit) {
-    let out = (dir.depsExplicit[state.day] || dir.depsExplicit.weekday || []).slice();
+    let out = (dir.depsExplicit[fallbackDay()] || dir.depsExplicit.weekday || []).slice();
     if (shift) out = out.map((v) => v + shift);
     depCache.set(key, out);
     return out;
   }
-  const segs = dir.hw[state.day] || dir.hw.weekday || [[0, 5]];
+  const segs = dir.hw[fallbackDay()] || dir.hw.weekday || [[0, 5]];
   const out = [];
   let t = dir.first;
   while (t <= dir.last + 1e-6 && out.length < 900) {
@@ -703,12 +718,12 @@ function renderStatus() {
     }
     el.hidden = false;
     el.innerHTML = '<div class="saHead"><span class="saTitle">官方运营状态</span><span class="saMeta">' +
-      (state.statusError || state.noticesError ? '公告更新失败，显示上次' : '自动更新') + '</span></div><div class="saNormal">当前无官方运营事件</div>';
+      (state.statusError ? '状态更新失败，显示上次' : '自动更新') + '</span></div><div class="saNormal">当前无官方运营事件</div>';
     return;
   }
   el.hidden = false;
   el.innerHTML = '<div class="saHead"><span class="saTitle">官方运营状态</span><span class="saMeta">' +
-    (state.statusError || state.noticesError ? '公告更新失败，显示上次' : '自动更新') + '</span></div><div class="saRows">' + rows.join('') + '</div>';
+    (state.statusError ? '状态更新失败，显示上次' : '自动更新') + '</span></div><div class="saRows">' + rows.join('') + '</div>';
 }
 
 function initStatus() {
@@ -783,7 +798,7 @@ function noticeWhen(n) {
 
 async function requestNotices(url) {
   const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = setTimeout(() => { if (ctrl) ctrl.abort(); }, 8000);
+  const timer = setTimeout(() => { if (ctrl) ctrl.abort(); }, 15000);
   try {
     const r = await fetch(url, { headers: { Accept: 'application/json' }, signal: ctrl ? ctrl.signal : undefined });
     if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -797,6 +812,7 @@ async function requestNotices(url) {
 
 async function refreshNotices() {
   if (!SYNC || !SYNC.base) return state.notices;
+  if (noticeTimer) { clearTimeout(noticeTimer); noticeTimer = null; }
   const seq = (state.noticesSeq || 0) + 1;
   state.noticesSeq = seq;
   try {
@@ -813,7 +829,19 @@ async function refreshNotices() {
   renderDataState();
   renderStatus();
   if (state.line) { renderMap(); renderPanel(true); }
+  scheduleNoticeNext();
   return state.notices;
+}
+
+function scheduleNoticeNext() {
+  if (typeof setTimeout === 'undefined') return;
+  if (noticeTimer) { clearTimeout(noticeTimer); noticeTimer = null; }
+  noticeTimer = setTimeout(() => {
+    noticeTimer = null;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    refreshNotices();
+  }, state.noticesError ? NOTICE_RETRY_MS : NOTICE_POLL_MS);
+  if (noticeTimer && typeof noticeTimer.unref === 'function') noticeTimer.unref();
 }
 
 function renderDataState() {
@@ -826,8 +854,8 @@ function renderDataState() {
     return;
   }
   if (state.noticesError) {
-    el.textContent = '公告更新失败';
-    el.title = '站级公告更新失败：' + state.noticesError;
+    el.textContent = '公告重试中';
+    el.title = '站级公告更新失败，30 秒后自动重试：' + state.noticesError;
     el.dataset.state = 'error';
     return;
   }
@@ -846,10 +874,6 @@ function renderDataState() {
 function initNotices() {
   renderDataState();
   refreshNotices();
-  setInterval(() => {
-    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-    refreshNotices();
-  }, NOTICE_POLL_MS);
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState !== 'hidden') refreshNotices();
@@ -860,8 +884,7 @@ function initNotices() {
 function calibTrainLabel(x, i) {
   const atOrigin = x.j === 0;
   const ref = atOrigin ? x.dep : x.at;
-  const mins = Math.max(0, Math.round((ref - simMinutes(nowSim())) * 10) / 10);
-  return '第' + (i + 1) + '班 · ' + (x.d.express ? '快车 · ' : '') + fmtHM(ref) + (atOrigin ? ' 发车' : ' 到站') + ' · ' + mins + ' 分';
+  return '第' + (i + 1) + '班 · ' + (x.d.express ? '快车 · ' : '') + fmtHM(ref) + (atOrigin ? ' 发车' : ' 到站');
 }
 
 function renderCalibTrains() {
@@ -1045,7 +1068,47 @@ function attachExpress(data, doc) {
 
 /* ---------- 实际运行图（qgmzmy 2025-10-29 抓取） ---------- */
 function ttUsable(dir) {
-  return state.day === 'weekday' && !!dir && !!dir.ttTrips && dir.ttTrips.length > 0;
+  // 2025-10-29 抓取的是工作日逐班图；周末没有逐班图，暂时也按这份图近似。
+  return !!dir && !!dir.ttTrips && dir.ttTrips.length > 0;
+}
+function weekendOnWeekday() {
+  return state.day === 'weekend';
+}
+function dataVerText() {
+  const tt = state.data && state.data.ttInfo;
+  if (!tt || !tt.date) return '时刻表 ' + (state.data ? state.data.serviceDate : '--');
+  return '工作日运行图 ' + tt.date + ' · 周末按工作日排';
+}
+
+function stationPairKm(a, b) {
+  if (!a || !b || !a.c || !b.c) return 0;
+  const dLat = rad(b.c[1] - a.c[1]);
+  const dLon = rad(b.c[0] - a.c[0]);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.c[1])) * Math.cos(rad(b.c[1])) * Math.sin(dLon / 2) ** 2;
+  return 2 * 6371 * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+function trimImpossibleTail(line, order, offsets, dwells) {
+  // 抓取图里部分短交路车次被错误拼上了终点：最后一跳明显超速。
+  // 只截掉这一站，不发明新的到站时间；截断后仍不合法的车次整班丢弃。
+  while (order.length > 2) {
+    const i = order.length - 1;
+    const dt = offsets[i] - offsets[i - 1];
+    if (!(dt > 0)) return false;
+    const km = stationPairKm(line.stations[order[i - 1]], line.stations[order[i]]);
+    if (km > 0 && (km / dt) * 60 > 200) {
+      order.pop(); offsets.pop(); dwells.pop();
+      continue;
+    }
+    break;
+  }
+  for (let i = 1; i < order.length; i++) {
+    const dt = offsets[i] - offsets[i - 1];
+    if (!(dt > 0)) return false;
+    const km = stationPairKm(line.stations[order[i - 1]], line.stations[order[i]]);
+    if (km > 0 && (km / dt) * 60 > 200) return false;
+  }
+  return order.length >= 2;
 }
 
 function makeTripDir(line, baseDir, t) {
@@ -1055,6 +1118,7 @@ function makeTripDir(line, baseDir, t) {
   if (order.length < 2 || order.length !== offsets.length || order.length !== dwells.length) return null;
   if (!Number.isFinite(t.dep)) return null;
   for (let i = 1; i < offsets.length; i++) if (!(offsets[i] > offsets[i - 1])) return null;
+  if (!trimImpossibleTail(line, order, offsets, dwells)) return null;
   const lastSt = line.stations[order[order.length - 1]];
   if (!lastSt) return null;
   return {
@@ -1919,7 +1983,16 @@ function renderPanel(force) {
   }
   $('#stBadges').innerHTML = badges.join('');
   const tt = state.data.ttInfo;
-  $('#footData').textContent = tt && tt.date ? '工作日图 ' + tt.date : state.data.serviceDate;
+  const hasTT = (line.dirs || []).some((d) => ttUsable(d));
+  if (state.day === 'weekend') {
+    $('#footData').textContent = hasTT && tt && tt.date
+      ? '周末按工作日图 ' + tt.date
+      : '周末按工作日时刻';
+  } else {
+    $('#footData').textContent = hasTT && tt && tt.date
+      ? '工作日图 ' + tt.date
+      : '时刻表 ' + state.data.serviceDate;
+  }
 
   const now = nowSim();
   const nowMin = simMinutes(now);
@@ -1941,11 +2014,11 @@ function renderPanel(force) {
     return;
   }
 
-  const labels = ['本次列车', '下一班', '第三班'];
   const renderDir = (dir) => {
     const list = nextArrivalsAt(dir, state.station, nowMin, 3);
+    const total = list.length;
     const head = '<div class="fcHead"><div class="fcTitle"><i></i>往 ' + dir.to + '</div>' +
-      '<div class="fcMeta">' + (list.length ? '接下来 ' + list.length + ' 班' : '暂无') + '</div></div>';
+      '<div class="fcMeta">' + (total ? '接下来 ' + total + ' 班' : '暂无') + '</div></div>';
     if (!list.length) {
       return '<section class="fcPanel">' + head + '<div class="fcEmpty">' + (state.trains.length
         ? '本方向末班已过<br>线上还有 ' + state.trains.length + ' 列车在跑完区间'
@@ -1967,18 +2040,20 @@ function renderPanel(force) {
       const stops = atOrigin ? 0 : ((pos.dwelling && pos.B === st) ? 0 : stopsAhead(line, x.d, state.station, pos));
       const sub = atOrigin ? '等待发车' : (here ? '停站中' : '下站 ' + nextStopLabel(line, x.d, pos));
       const subText = sub + (stops > 0 ? ' · 还有 ' + stops + ' 站' : '');
+      const close = list.some((y) => y !== x && Math.abs(y.at - x.at) < 1 && (!!y.d.express !== !!x.d.express));
+      const label = ['本次列车', '下一班', '第三班'][k] + ' · ' + (x.d.express ? '快车' : '普通车');
       let time;
       if (here) time = '<div class="fcTime here">' + (atOrigin ? '始发' : '已到站') + '</div>';
       else if (soon) time = '<div class="fcTime soon">' + (atOrigin ? '即将始发' : '即将到站') + '</div>';
       else time = '<div class="fcTime"><strong>' + mm + '</strong><span>分</span><em>' + String(ss).padStart(2, '0') + '</em><span>秒</span></div>';
       return '<div class="fcRow' + (k === 0 ? ' first' : '') + '">' +
         '<div class="fcMain">' +
-          '<div class="fcLabel">' + labels[k] + '</div>' +
+          '<div class="fcLabel">' + label + '</div>' +
           '<div class="fcTo">往 ' + x.d.to + (x.d.express ? '<span class="expTag">快</span>' : '') + '</div>' +
           '<div class="fcSub">' + subText + '</div>' +
         '</div>' +
         '<div class="fcRight">' + time +
-          '<div class="fcAt">' + fmtHM(ref) + (atOrigin ? ' 发车' : ' 到站') + '</div>' +
+          '<div class="fcAt">' + (close ? fmtHMS(ref) : fmtHM(ref)) + (atOrigin ? ' 发车' : ' 到站') + '</div>' +
         '</div>' +
       '</div>';
     }).join('');
@@ -1998,9 +2073,12 @@ function tick(force) {
   if (day !== state.day) {
     state.day = day;
     depCache.clear();
+    const dv = $('#dataVer');
+    if (dv) dv.textContent = dataVerText();
   }
   const simMode = state.timeOverride ? (now.getTime() < Date.now() ? '回放' : '预测') : '';
-  $('#dayType').textContent = (day === 'weekend' ? '周末图' : '工作日图') + ' · ' +
+  const approx = weekendOnWeekday();
+  $('#dayType').textContent = (approx ? '周末图 · 按工作日排' : '工作日图') + ' · ' +
     ['周日','周一','周二','周三','周四','周五','周六'][now.getDay()] + (simMode ? ' · ' + simMode : '');
   $('#clock').textContent = fmtClock(now) + (state.speed !== 1 ? ' ×' + fmtSpeed(state.speed) : '');
   $('#clock').title = simMode ? simMode + '中：' + fmtClock(now) + '。点“时刻”可回到现在。' : '';
@@ -2311,10 +2389,7 @@ async function main() {
   }
   for (const l of state.data.lines) colorByName.set(l.name, l.color);
   state.calib = readCalib();
-  const ttInfo = state.data.ttInfo;
-  $('#dataVer').textContent = ttInfo && ttInfo.date
-    ? '工作日运行图 ' + ttInfo.date + ' · 周末按间隔推演'
-    : '时刻表 ' + state.data.serviceDate;
+  $('#dataVer').textContent = dataVerText();
   buildLineBar();
   bindUI();
   bindView();
