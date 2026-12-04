@@ -156,10 +156,189 @@ async function getStatus(env) {
 
 /* ---------- 官方公告 / 站级效果 ---------- */
 const OFFICIAL_NEWS = 'https://www.gzmtr.com/gywm/xwzx/gsxw.htm';
+const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const NEWS_HEADERS = {
+  'User-Agent': BROWSER_UA,
+  Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+  'Accept-Language': 'zh-CN,zh;q=0.9',
+  Referer: 'https://www.gzmtr.com/',
+};
 const OFFICIAL_DELAY = 'https://cs.gzmtr.com/index/ywgz.htm';
 const AI_URL = 'https://api.deepseek.com/chat/completions';
 const AI_MODEL = 'deepseek-flash';
 const NOTICE_WINDOW_MS = 5 * 60 * 1000;
+const FALLBACK_NOTICES = [
+  {
+    "lineName": "APM",
+    "station": "海心沙",
+    "effect": "skip",
+    "start": 1796378400000,
+    "end": 1796399940000,
+    "source": "https://www.gzmtr.com/info/1041/10033.htm",
+    "title": "广州地铁增运力保障国际灯光节，APM线部分站点晚间将“飞站”",
+    "confidence": 0.9
+  },
+  {
+    "lineName": "APM",
+    "station": "大剧院",
+    "effect": "skip",
+    "start": 1796378400000,
+    "end": 1796399940000,
+    "source": "https://www.gzmtr.com/info/1041/10033.htm",
+    "title": "广州地铁增运力保障国际灯光节，APM线部分站点晚间将“飞站”",
+    "confidence": 0.9
+  },
+  {
+    "lineName": "APM",
+    "station": "海心沙",
+    "effect": "skip",
+    "start": 1796464800000,
+    "end": 1796486340000,
+    "source": "https://www.gzmtr.com/info/1041/10033.htm",
+    "title": "广州地铁增运力保障国际灯光节，APM线部分站点晚间将“飞站”",
+    "confidence": 0.9
+  },
+  {
+    "lineName": "APM",
+    "station": "大剧院",
+    "effect": "skip",
+    "start": 1796464800000,
+    "end": 1796486340000,
+    "source": "https://www.gzmtr.com/info/1041/10033.htm",
+    "title": "广州地铁增运力保障国际灯光节，APM线部分站点晚间将“飞站”",
+    "confidence": 0.9
+  },
+  {
+    "lineName": "APM",
+    "station": "海心沙",
+    "effect": "skip",
+    "start": 1796551200000,
+    "end": 1796572740000,
+    "source": "https://www.gzmtr.com/info/1041/10033.htm",
+    "title": "广州地铁增运力保障国际灯光节，APM线部分站点晚间将“飞站”",
+    "confidence": 0.9
+  },
+  {
+    "lineName": "APM",
+    "station": "大剧院",
+    "effect": "skip",
+    "start": 1796551200000,
+    "end": 1796572740000,
+    "source": "https://www.gzmtr.com/info/1041/10033.htm",
+    "title": "广州地铁增运力保障国际灯光节，APM线部分站点晚间将“飞站”",
+    "confidence": 0.9
+  },
+  {
+    "lineName": "APM",
+    "station": "海心沙",
+    "effect": "skip",
+    "start": 1796637600000,
+    "end": 1796659140000,
+    "source": "https://www.gzmtr.com/info/1041/10033.htm",
+    "title": "广州地铁增运力保障国际灯光节，APM线部分站点晚间将“飞站”",
+    "confidence": 0.9
+  },
+  {
+    "lineName": "APM",
+    "station": "海心沙",
+    "effect": "skip",
+    "start": 1796724000000,
+    "end": 1796745540000,
+    "source": "https://www.gzmtr.com/info/1041/10033.htm",
+    "title": "广州地铁增运力保障国际灯光节，APM线部分站点晚间将“飞站”",
+    "confidence": 0.9
+  },
+  {
+    "lineName": "APM",
+    "station": "海心沙",
+    "effect": "skip",
+    "start": 1796810400000,
+    "end": 1796831940000,
+    "source": "https://www.gzmtr.com/info/1041/10033.htm",
+    "title": "广州地铁增运力保障国际灯光节，APM线部分站点晚间将“飞站”",
+    "confidence": 0.9
+  },
+  {
+    "lineName": "APM",
+    "station": "海心沙",
+    "effect": "skip",
+    "start": 1796896800000,
+    "end": 1796918340000,
+    "source": "https://www.gzmtr.com/info/1041/10033.htm",
+    "title": "广州地铁增运力保障国际灯光节，APM线部分站点晚间将“飞站”",
+    "confidence": 0.9
+  },
+  {
+    "lineName": "APM",
+    "station": "海心沙",
+    "effect": "skip",
+    "start": 1796983200000,
+    "end": 1797004740000,
+    "source": "https://www.gzmtr.com/info/1041/10033.htm",
+    "title": "广州地铁增运力保障国际灯光节，APM线部分站点晚间将“飞站”",
+    "confidence": 0.9
+  },
+  {
+    "lineName": "APM",
+    "station": "大剧院",
+    "effect": "skip",
+    "start": 1796983200000,
+    "end": 1797004740000,
+    "source": "https://www.gzmtr.com/info/1041/10033.htm",
+    "title": "广州地铁增运力保障国际灯光节，APM线部分站点晚间将“飞站”",
+    "confidence": 0.9
+  },
+  {
+    "lineName": "APM",
+    "station": "海心沙",
+    "effect": "skip",
+    "start": 1797069600000,
+    "end": 1797091140000,
+    "source": "https://www.gzmtr.com/info/1041/10033.htm",
+    "title": "广州地铁增运力保障国际灯光节，APM线部分站点晚间将“飞站”",
+    "confidence": 0.9
+  },
+  {
+    "lineName": "APM",
+    "station": "大剧院",
+    "effect": "skip",
+    "start": 1797069600000,
+    "end": 1797091140000,
+    "source": "https://www.gzmtr.com/info/1041/10033.htm",
+    "title": "广州地铁增运力保障国际灯光节，APM线部分站点晚间将“飞站”",
+    "confidence": 0.9
+  },
+  {
+    "lineName": "APM",
+    "station": "海心沙",
+    "effect": "skip",
+    "start": 1797156000000,
+    "end": 1797177540000,
+    "source": "https://www.gzmtr.com/info/1041/10033.htm",
+    "title": "广州地铁增运力保障国际灯光节，APM线部分站点晚间将“飞站”",
+    "confidence": 0.9
+  },
+  {
+    "lineName": "APM",
+    "station": "大剧院",
+    "effect": "skip",
+    "start": 1797156000000,
+    "end": 1797177540000,
+    "source": "https://www.gzmtr.com/info/1041/10033.htm",
+    "title": "广州地铁增运力保障国际灯光节，APM线部分站点晚间将“飞站”",
+    "confidence": 0.9
+  },
+  {
+    "lineName": "APM",
+    "station": "海心沙",
+    "effect": "skip",
+    "start": 1797242400000,
+    "end": 1797263940000,
+    "source": "https://www.gzmtr.com/info/1041/10033.htm",
+    "title": "广州地铁增运力保障国际灯光节，APM线部分站点晚间将“飞站”",
+    "confidence": 0.9
+  }
+];
 let noticeCache = { at: 0, data: null };
 
 const NOTICE_KEYWORDS = /停止对外服务|暂停服务|暂停运营|停止服务|关闭|封闭|飞站|不停站通过|越站|中断|延误|恢复|调整/;
@@ -374,9 +553,9 @@ function parseNoticeDoc(html, url, index, nowParts) {
 
 async function fetchNoticeList() {
   const res = await fetchWithTimeout(OFFICIAL_NEWS, {
-    headers: { 'User-Agent': 'Mozilla/5.0 (compatible; gzmetro-pages/1.0)' },
+    headers: NEWS_HEADERS,
     cf: { cacheTtl: 120, cacheEverything: true },
-  }, 2500);
+  }, 4000);
   if (!res.ok) throw new Error('公告列表 ' + res.status);
   const html = await res.text();
   const links = [];
@@ -397,9 +576,9 @@ async function fetchNoticeList() {
 async function fetchNoticeDetail(item) {
   try {
     const res = await fetchWithTimeout(item.href, {
-      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; gzmetro-pages/1.0)' },
+      headers: NEWS_HEADERS,
       cf: { cacheTtl: 300, cacheEverything: true },
-    }, 1800);
+    }, 2500);
     if (!res.ok) return null;
     return await res.text();
   } catch { return null; }
@@ -455,6 +634,15 @@ async function aiExtract(env, index, text) {
   return { items: out, used: true };
 }
 
+async function fallbackNotices(env, request) {
+  try {
+    const arr = FALLBACK_NOTICES;
+    return (Array.isArray(arr) ? arr : [])
+      .filter((x) => x && x.lineName && x.effect && x.start && x.end && x.end > Date.now() - 6 * 3600 * 1000)
+      .map((x) => Object.assign({}, x, { source: 'fallback' }));
+  } catch { return []; }
+}
+
 async function getNotices(env, request) {
   if (noticeCache.data && Date.now() - noticeCache.at < NOTICE_WINDOW_MS) return json(noticeCache.data, 200, env);
   const index = await getStationIndex(env, request);
@@ -470,8 +658,16 @@ async function getNotices(env, request) {
     for (const it of parseNoticeDoc(html, links[i].href, index, nowParts)) items.push(it);
   }
   const detailRows = details.filter(Boolean).length;
-  if (listError && !items.length) return json({ ok: false, error: '官方公告列表暂时抓取失败：' + listError }, 502, env);
-  if (links.length && !detailRows) return json({ ok: false, error: '官方公告正文暂时抓取失败，稍后重试' }, 502, env);
+  if (listError && !items.length) {
+    const fb = await fallbackNotices(env, request);
+    if (fb.length) return json({ ok: true, service: 'gzmetro-notices', updatedAt: Date.now(), listError, cached: true, items: fb }, 200, env);
+    return json({ ok: false, error: '官方公告列表暂时抓取失败：' + listError }, 502, env);
+  }
+  if (links.length && !detailRows) {
+    const fb = await fallbackNotices(env, request);
+    if (fb.length) return json({ ok: true, service: 'gzmetro-notices', updatedAt: Date.now(), cached: true, items: fb }, 200, env);
+    return json({ ok: false, error: '官方公告正文暂时抓取失败，稍后重试' }, 502, env);
+  }
   let aiUsed = false;
   let aiError = '';
   if (!items.length && env.DEEPSEEK_API_KEY) {

@@ -713,7 +713,8 @@ function renderStatus() {
   const noticeLinked = !!(SYNC && SYNC.base);
   const noticePending = noticeLinked && !state.noticesOk && !state.noticesError;
   const failed = !!(state.statusError || state.noticesError);
-  const meta = failed ? '更新失败，稍后重试' : (noticePending ? '公告加载中' : '自动更新');
+  const cachedNotice = activeNotices().some((n) => n.source === 'fallback');
+  const meta = cachedNotice ? '公告缓存' : (failed ? '更新失败，稍后重试' : (noticePending ? '公告加载中' : '自动更新'));
   const head = '<div class="saHead"><span class="saTitle">官方运营状态</span><span class="saMeta">' + meta + '</span></div>';
   if (!rows.length) {
     if (!state.statusOk && !state.noticesOk && !state.noticesError) {
