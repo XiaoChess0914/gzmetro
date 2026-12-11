@@ -2057,9 +2057,8 @@ function renderPanel(force) {
       else time = '<div class="fcTime"><strong>' + mm + '</strong><span>分</span><em>' + String(ss).padStart(2, '0') + '</em><span>秒</span></div>';
       return '<div class="fcRow' + (k === 0 ? ' first' : '') + '">' +
         '<div class="fcMain">' +
-          '<div class="fcLabel">' + label + '</div>' +
+          '<div class="fcLabel">' + label + '<span class="fcSub">' + subText + '</span></div>' +
           '<div class="fcTo">往 ' + x.d.to + (x.d.express ? '<span class="expTag">快</span>' : '') + '</div>' +
-          '<div class="fcSub">' + subText + '</div>' +
         '</div>' +
         '<div class="fcRight">' + time +
           '<div class="fcAt">' + (close ? fmtHMS(ref) : fmtHM(ref)) + (atOrigin ? ' 发车' : ' 到站') + '</div>' +
@@ -2210,9 +2209,6 @@ async function toggleFullscreen() {
       }
       try { await fn.call(el, { navigationUI: 'hide' }); }
       catch (e) { await fn.call(el); }
-      if (typeof screen !== 'undefined' && screen.orientation && screen.orientation.lock) {
-        try { await screen.orientation.lock('landscape'); } catch (e) {}
-      }
     } else {
       const fn = document.exitFullscreen || document.webkitExitFullscreen;
       if (fn) await fn.call(document);
