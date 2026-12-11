@@ -3,6 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>广州地铁 · 列车位置推演</title>
 <meta name="theme-color" content="#ffffff">
 <script>
@@ -18,7 +21,7 @@
   } catch (e) {}
 })();
 </script>
-<link rel="stylesheet" href="style.css?v=20261204g">
+<link rel="stylesheet" href="style.css?v=20261211a">
 </head>
 <body>
 <header class="top">
@@ -40,6 +43,7 @@
     <button class="ghostBtn deskOnly" data-tool="time" title="自定义时刻回放或预测">时刻</button>
     <button class="ghostBtn deskOnly" data-tool="net" title="广州地铁线网示意图">线网</button>
     <button id="speedBtn" class="ghostBtn" title="倍速设置">1×</button>
+    <button id="fsBtn" class="ghostBtn round deskOnly" title="全屏（隐藏浏览器栏）" aria-label="全屏">⤢</button>
     <button id="themeBtn" class="ghostBtn themeBtn" title="颜色模式：跟随系统" aria-label="颜色模式">跟随</button>
     <button id="aboutBtn" class="ghostBtn round" title="数据说明">i</button>
   </div>
@@ -62,6 +66,7 @@
   <label class="mbLine"><span>线路</span><select id="lineSelect" aria-label="选择线路"></select></label>
   <button class="ghostBtn" data-tool="net">线网图</button>
   <button class="ghostBtn" data-tool="time">时刻</button>
+  <button class="ghostBtn" data-tool="fs">全屏</button>
 </div>
 
 <div class="shell">
@@ -145,10 +150,12 @@
     <p>浅色是白底、红色分隔线，深色是黑底、一条细白线；右上角按钮可以切换跟随系统 / 浅色 / 深色。左上角标志在深色下自动换成白字版，红色双拱保留；线路只用官方纯色，线路徽标放在地图左上角，支线沿用所属线路的徽标（如 3 号线北延段用 3 号线）。桌面线路切换在左侧，手机用页面上方的“线路”下拉框。</p>
     <h2>颜色模式怎么切</h2>
     <p>右上角“跟随 / 浅色 / 深色”按钮循环切换，选择保存在本机，下次打开仍然生效。选“跟随”时，系统切换深浅色会自动跟着变；手动选浅色或深色后，不再跟随系统。</p>
+    <h2>浏览器栏怎么隐藏</h2>
+    <p>手机浏览器的地址栏和底栏由浏览器控制，网页本身不能强行隐藏。点右上角的“⤢”或手机线路栏右侧的“全屏”，会让页面进入全屏；退出全屏按系统返回手势或再点一次。iPhone 的 Safari 不支持网页全屏，可以把页面“添加到主屏幕”，从桌面图标打开时不会显示地址栏。电脑端浏览器窗口较矮时，页面会自动切成紧凑布局：左侧线路变窄，右侧面板收窄，地图占更多宽度。</p>
     <h2>线网图怎么看</h2>
     <p>点右上角“线网”，或手机页面上方线路栏右侧的“线网图”，打开广州地铁官网的线网示意图。图里包含地铁、有轨、广佛和佛山线路；双指缩放、拖动查看，双击或点“复位”回到整图。它是官方原图预览，不是本页按时刻推演出来的线路图。</p>
     <h2>倍速和时刻怎么用</h2>
-    <p>点时间旁边的“1×”可以选 1×、60×、300×、600×，也可以填任意倍数。点“时刻”可以跳到今天任意时间：早于现在是回放，晚于现在是预测；“回到现在”恢复真实时间并回到 1×。时刻只改当天时间，工作日和周末仍按今天判断，所以不要拿它当跨日期时刻表。</p>
+    <p>点时间旁边的“1×”可以选快捷倍数，也可以填任意倍数（0.5–3600）。点“时刻”可以跳到今天任意时间：早于现在是回放，晚于现在是预测；“回到现在”恢复真实时间并回到 1×。时刻只改当天时间，工作日和周末仍按今天判断，所以不要拿它当跨日期时刻表。</p>
     <h2>为什么不是实时</h2>
     <p>广州地铁没有公开的车辆位置或 GTFS-RT 接口。官方仅在微信小程序里试点过“计划到站”，接口也已封禁。所以这里只能做到“运行图推演”，误差主要来自临时调度、加开、越行和晚点。</p>
     <h2>官方状态和公告怎么来</h2>
@@ -251,6 +258,6 @@
 
 <script src="sync-config.js"></script>
 <script src="sync.js"></script>
-<script src="app.js?v=20261209a"></script>
+<script src="app.js?v=20261211a"></script>
 </body>
 </html>

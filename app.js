@@ -2186,6 +2186,43 @@ function hideAllModals() {
   });
   syncModalLock();
 }
+function fsElement() {
+  if (typeof document === 'undefined') return null;
+  return document.fullscreenElement || document.webkitFullscreenElement || null;
+}
+function updateFsButton() {
+  const b = $('#fsBtn');
+  if (!b) return;
+  const on = !!fsElement();
+  b.textContent = on ? '⤡' : '⤢';
+  b.title = on ? '退出全屏' : '全屏（隐藏浏览器栏）';
+  b.setAttribute('aria-label', on ? '退出全屏' : '全屏');
+}
+async function toggleFullscreen() {
+  if (typeof document === 'undefined') return;
+  try {
+    if (!fsElement()) {
+      const el = document.documentElement;
+      const fn = el && (el.requestFullscreen || el.webkitRequestFullscreen);
+      if (!fn) {
+        if (typeof alert === 'function') alert('这个浏览器不支持网页全屏，可以把它添加到主屏幕再打开。');
+        return;
+      }
+      try { await fn.call(el, { navigationUI: 'hide' }); }
+      catch (e) { await fn.call(el); }
+      if (typeof screen !== 'undefined' && screen.orientation && screen.orientation.lock) {
+        try { await screen.orientation.lock('landscape'); } catch (e) {}
+      }
+    } else {
+      const fn = document.exitFullscreen || document.webkitExitFullscreen;
+      if (fn) await fn.call(document);
+      if (typeof screen !== 'undefined' && screen.orientation && screen.orientation.unlock) {
+        try { screen.orientation.unlock(); } catch (e) {}
+      }
+    }
+  } catch (e) {}
+  updateFsButton();
+}
 function openSpeedModal() {
   const inp = $('#speedInput');
   if (inp) inp.value = fmtSpeed(state.speed);
@@ -2296,6 +2333,12 @@ function bindNetView() {
 /* ---------- 事件 ---------- */
 function bindUI() {
   $('#speedBtn').addEventListener('click', openSpeedModal);
+  const fsBtn = $('#fsBtn');
+  if (fsBtn) fsBtn.addEventListener('click', toggleFullscreen);
+  ['fullscreenchange', 'webkitfullscreenchange'].forEach((ev) => {
+    document.addEventListener(ev, updateFsButton);
+  });
+  updateFsButton();
   const themeBtn = $('#themeBtn');
   if (themeBtn) themeBtn.addEventListener('click', cycleTheme);
   $('#aboutBtn').addEventListener('click', () => showModal('#about'));
@@ -2326,6 +2369,7 @@ function bindUI() {
     b.addEventListener('click', () => {
       if (b.dataset.tool === 'net') openNetModal();
       else if (b.dataset.tool === 'time') openTimeModal();
+      else if (b.dataset.tool === 'fs') toggleFullscreen();
     });
   });
   const lineSel = $('#lineSelect');
