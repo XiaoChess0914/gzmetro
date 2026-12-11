@@ -68,7 +68,8 @@ const colorByName = new Map();
 
 /* ---------- 小工具 ---------- */
 function fmtHM(min) {
-  const t = ((Math.round(min) % 1440) + 1440) % 1440;
+  // 与站台屏一致：到站/发车钟点按分钟截断，不四舍五入。
+  const t = ((Math.floor(min) % 1440) + 1440) % 1440;
   const h = Math.floor(t / 60), m = t % 60;
   return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0');
 }
