@@ -201,6 +201,8 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
 .fcTitle i{width:3px;height:12px;background:#ffd76a;border-radius:0}
 .fcMeta{font-size:9px;color:#f3d9dd;letter-spacing:.2px;white-space:nowrap}
 .fcRow{display:flex;align-items:stretch;justify-content:space-between;gap:8px;padding:6px 10px;border-top:1px solid var(--fc-line);background:var(--fc-bg)}
+.fcDrop{flex:0 0 auto;align-self:center;margin-left:2px;padding:1px 3px;border:1px solid var(--fc-line);border-radius:2px;background:transparent;color:var(--fc-dim);font:inherit;font-size:7px;line-height:1.2;cursor:pointer}
+.fcDrop:hover{color:var(--fc-red);border-color:var(--fc-red)}
 .fcRow.first{background:var(--fc-first);box-shadow:inset 3px 0 0 var(--fc-red)}
 .fcMain{min-width:0;flex:1}
 .fcLabel{display:flex;align-items:baseline;gap:6px;font-size:8px;color:var(--fc-dim);letter-spacing:.3px;line-height:1.2;min-width:0}
@@ -400,7 +402,7 @@ html:fullscreen body,html:-webkit-full-screen body{height:100dvh;overflow:hidden
   .ghostBtn{padding:5px 8px;font-size:11px}
   .ghostBtn.round{width:27px;height:27px}
   .notice{padding:4px 12px;font-size:9.5px}
-  .mobileBar{display:flex;align-items:center;gap:6px;padding:4px 8px;background:var(--top-bg);border-bottom:1px solid var(--line)}
+  .mobileBar{display:none}
   .mbLine{display:flex;align-items:center;gap:6px;flex:1;min-width:0}
   .mbLine span{font-size:9.5px;color:var(--dim2);flex:0 0 auto}
   .mbLine select{flex:1;min-width:0;background:var(--input-bg);border:1px solid var(--line-strong);border-radius:3px;padding:4px 6px;font-size:11px}
