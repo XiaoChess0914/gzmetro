@@ -10,6 +10,7 @@ const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const ORIGIN_DWELL_MIN = 1.6;
 const LINE_MAX_KMH = { '十八号线': 160, '二十二号线': 160 };
 const CALIB_KEY = 'gzmetro.calib.v1';
+const DROPS_KEY = 'gzmetro.drops.v1';
 const THEME_KEY = 'gzmetro.theme.v1';
 const THEME_MODES = ['system', 'light', 'dark'];
 const SYNC = (typeof window !== 'undefined' && window.GZSync) || null;
@@ -43,6 +44,7 @@ const state = {
   timeOverride: false,
   day: 'weekday',
   calib: null,
+  drops: null,
   remote: null,
   remoteSeq: 0,
   remoteError: '',
@@ -209,6 +211,118 @@ function dropCalibStorage() {
   try { if (typeof localStorage !== 'undefined') localStorage.removeItem(CALIB_KEY); } catch {}
 }
 
+/* ---------- 删班：本机 + 共享 ---------- */
+function readDrops() {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(DROPS_KEY);
+    if (!raw) return null;
+    const o = JSON.parse(raw);
+    if (!o || o.date !== todayKeyShanghai() || !o.lines) {
+      localStorage.removeItem(DROPS_KEY);
+      return null;
+    }
+    return o;
+  } catch { return null; }
+}
+function saveDrops() {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    if (!state.drops) localStorage.removeItem(DROPS_KEY);
+    else localStorage.setItem(DROPS_KEY, JSON.stringify(state.drops));
+  } catch {}
+}
+function ensureDrops() {
+  const date = todayKeyShanghai();
+  if (!state.drops || state.drops.date !== date) state.drops = { date, lines: {} };
+  if (!state.drops.lines) state.drops.lines = {};
+  const id = String(state.line.id);
+  const rec = state.drops.lines[id] || (state.drops.lines[id] = { name: state.line.name, dirs: {} });
+  rec.name = state.line.name;
+  if (!rec.dirs) rec.dirs = {};
+  return rec;
+}
+function localDrops(dir) {
+  if (!dir || !state.line || !state.drops) return [];
+  const rec = state.drops.lines && state.drops.lines[String(state.line.id)];
+  if (!rec || !rec.dirs) return [];
+  return rec.dirs[dirKey(dir)] || [];
+}
+function remoteDrops(dir) {
+  if (!dir || !state.line || !state.remote) return [];
+  if (state.remote.lineId !== String(state.line.id)) return [];
+  const it = state.remote.dirs && state.remote.dirs[dirKey(dir)];
+  return it && Array.isArray(it.drops) ? it.drops : [];
+}
+function allDrops(dir) {
+  return localDrops(dir).concat(remoteDrops(dir));
+}
+function sameDrop(d, tripNo, baseDep) {
+  const dTrip = String(d.tripNo || '');
+  if (tripNo && dTrip && !tripNo.startsWith('@') && !dTrip.startsWith('@')) return dTrip === tripNo;
+  return Math.abs(Number(d.dep) - baseDep) < 0.02;
+}
+function isDroppedTrip(dir, dep, tripNo) {
+  const baseDep = Number(dep) - dirShift(dir);
+  return allDrops(dir).some((d) => sameDrop(d, tripNo ? String(tripNo) : '', baseDep));
+}
+function updateRemoteDrops(dir, r) {
+  if (!dir || !state.line) return;
+  const key = dirKey(dir);
+  const remote = ensureRemote();
+  const old = remote.dirs[key] || {};
+  const next = Object.assign({}, old);
+  const drops = (r && Array.isArray(r.drops)) ? r.drops : [];
+  if (drops.length) next.drops = drops;
+  else delete next.drops;
+  if (Number(next.count) > 0 || (next.drops && next.drops.length)) remote.dirs[key] = next;
+  else delete remote.dirs[key];
+}
+function dropTrip(dir, item) {
+  const line = state.line;
+  const st = line && line.stations[state.station];
+  if (!line || !dir || !item || !st) return { ok: false, error: '没有可删除的班次' };
+  const tripDir = item.d || dir;
+  const tripNo = (tripDir && tripDir.tripNo) ? String(tripDir.tripNo) : '';
+  const baseDep = Math.round((Number(item.dep) - dirShift(tripDir)) * 1000) / 1000;
+  const rec = ensureDrops();
+  const key = dirKey(tripDir);
+  const arr = rec.dirs[key] || (rec.dirs[key] = []);
+  if (!arr.some((d) => sameDrop(d, tripNo, baseDep))) {
+    arr.push({ tripNo, dep: baseDep, at: Date.now(), station: st.name });
+  }
+  saveDrops();
+  depCache.clear();
+  state.lastPanelSec = -1;
+  updateTrains(nowSim());
+  renderPanel(true);
+  if (syncEnabled()) {
+    // 让提交期间已经发出的轮询结果失效，避免旧快照把刚删的班次盖回来。
+    state.remoteSeq = (state.remoteSeq || 0) + 1;
+    SYNC.post({
+      lineId: String(line.id),
+      dirTo: key,
+      stationName: st.name,
+      serviceDate: todayKeyShanghai(),
+      stationIdx: state.station,
+      drop: true,
+      tripNo: tripNo || ('@' + baseDep.toFixed(3)),
+      dep: baseDep,
+    }).then((r) => {
+      if (!state.line || String(state.line.id) !== String(line.id)) return;
+      updateRemoteDrops(tripDir, r);
+      depCache.clear();
+      state.lastPanelSec = -1;
+      updateTrains(nowSim());
+      renderPanel(true);
+    }).catch((e) => {
+      state.remoteError = (e && e.message) ? e.message : '共享删班失败';
+      renderCalib();
+    });
+  }
+  return { ok: true, dir: tripDir.to, tripNo, dep: baseDep, shared: syncEnabled() };
+}
+
 /* ---------- 发车时刻 ---------- */
 function headwayAt(segs, t) {
   let h = segs.length ? segs[0][1] : 5;
@@ -260,8 +374,9 @@ function dirAnchor(dir, stationIdx) {
    快车时刻保持不动（公开时刻更可信）。只影响普通车，最多挪 2 分钟。 */
 const MIN_EXPRESS_GAP = 2.0;
 
-/* 没有逐班图的线路，周末也按工作日排：首末班和发车间隔都取工作日。 */
-function fallbackDay() {
+/* 没有逐班图的线路，周末默认按工作日排；带 weekendOwn 的线路（22 号线）使用自己的周末间隔。 */
+function fallbackDay(dir) {
+  if (state.day === 'weekend' && dir && dir.weekendOwn) return 'weekend';
   return state.day === 'weekend' ? 'weekday' : state.day;
 }
 
@@ -270,7 +385,7 @@ function spaceLocalDeps(dir, deps) {
   const exps = [];
   for (const ed of dir.expDirs) {
     const list = ed.depsExplicit
-      ? (ed.depsExplicit[fallbackDay()] || ed.depsExplicit.weekday || [])
+      ? (ed.depsExplicit[fallbackDay(ed)] || ed.depsExplicit.weekday || [])
       : [];
     for (const dep of list) exps.push({ ed, dep });
   }
@@ -319,12 +434,12 @@ function depsFor(dir, opts = {}) {
   const key = (dir.express ? 'E|' : 'L|') + state.line.id + '|' + (dir.tt ? 'T' + dir.tripNo + '|' : '') + dir.to + '|' + state.day + '|S' + shift.toFixed(3);
   if (depCache.has(key)) return depCache.get(key);
   if (dir.depsExplicit) {
-    let out = (dir.depsExplicit[fallbackDay()] || dir.depsExplicit.weekday || []).slice();
+    let out = (dir.depsExplicit[fallbackDay(dir)] || dir.depsExplicit.weekday || []).slice();
     if (shift) out = out.map((v) => v + shift);
     depCache.set(key, out);
     return out;
   }
-  const segs = dir.hw[fallbackDay()] || dir.hw.weekday || [[0, 5]];
+  const segs = dir.hw[fallbackDay(dir)] || dir.hw.weekday || [[0, 5]];
   const out = [];
   let t = dir.first;
   while (t <= dir.last + 1e-6 && out.length < 900) {
@@ -371,6 +486,7 @@ function collectArrivals(d, stationIdx, nowMin, limit, base, only) {
   const out = [];
   let n = 0;
   for (const dep of depsFor(d, base ? { base: true } : {})) {
+    if (isDroppedTrip(d, dep, d.tripNo)) continue;
     const dw = dwellWith(d, dep, j, base);
     const offs = offsetsOf(d, dep, base);
     const at = dep + (offs[j] || 0) - dw;
@@ -391,20 +507,12 @@ function nextArrivalsAt(dir, stationIdx, nowMin, limit = 3, opts = {}) {
   const base = !!(opts && opts.base);
   const only = opts && opts.only;
   const out = [];
-  if (ttUsable(dir)) {
-    for (const trip of dir.ttTrips) {
-      if (only === 'express' && !trip.express) continue;
-      if (only === 'local' && trip.express) continue;
-      out.push(...collectArrivals(trip, stationIdx, nowMin, limit, base, only));
-    }
-  } else {
-    const variants = [dir].concat(dir.expDirs || []).filter((d) => {
-      if (only === 'express') return !!d.express;
-      if (only === 'local') return !d.express;
-      return true;
-    });
-    for (const d of variants) out.push(...collectArrivals(d, stationIdx, nowMin, limit, base, only));
-  }
+  const variants = ttVariantsFor(dir).filter((d) => {
+    if (only === 'express') return !!d.express;
+    if (only === 'local') return !d.express;
+    return true;
+  });
+  for (const d of variants) out.push(...collectArrivals(d, stationIdx, nowMin, limit, base, only));
   out.sort((a, b) => a.at - b.at);
   return out.slice(0, limit);
 }
@@ -490,12 +598,12 @@ async function submitSharedCalibration(p) {
     // 让提交期间已经发出的轮询结果失效，避免旧聚合把刚写入的校正盖回去。
     state.remoteSeq = (state.remoteSeq || 0) + 1;
     const remote = ensureRemote();
-    remote.dirs[key] = {
+    remote.dirs[key] = Object.assign({}, remote.dirs[key] || {}, {
       shift,
       count,
       updatedAt: Number(r.updatedAt) || Date.now(),
       windowMin: Number(r.windowMin) || 45,
-    };
+    });
     state.remoteError = '';
     clearLocalDir(p.targetDir, p.line);
     refreshAfterCalib();
@@ -563,15 +671,20 @@ async function refreshRemote() {
   for (const x of results) {
     if (x.error) { errs.push(x.error.message || String(x.error)); continue; }
     const v = x.v || {};
-    if (Number(v.count) > 0) {
-      const old = next.dirs[x.k];
-      if (!old || old.shift !== Number(v.shift) || old.count !== Number(v.count)) changed = true;
-      next.dirs[x.k] = {
-        shift: Number(v.shift) || 0,
-        count: Number(v.count) || 0,
-        updatedAt: Number(v.updatedAt) || 0,
+    const old = next.dirs[x.k] || {};
+    const count = Number(v.count) || 0;
+    const drops = Array.isArray(v.drops) ? v.drops : [];
+    if (count > 0 || drops.length) {
+      const candidate = {
+        shift: count > 0 ? (Number(v.shift) || 0) : (Number(old.shift) || 0),
+        count,
+        updatedAt: Number(v.updatedAt) || Number(old.updatedAt) || 0,
         windowMin: Number(v.windowMin) || 45,
       };
+      if (drops.length) candidate.drops = drops;
+      if (!old || old.shift !== candidate.shift || old.count !== candidate.count ||
+          JSON.stringify(old.drops || []) !== JSON.stringify(candidate.drops || [])) changed = true;
+      next.dirs[x.k] = candidate;
     } else if (next.dirs[x.k]) {
       delete next.dirs[x.k];
       changed = true;
@@ -1057,6 +1170,7 @@ function buildExpressDir(line, baseDir, sd) {
     to: names[names.length - 1], order, offsets, total: offsets[offsets.length - 1],
     first: Math.min(...deps.weekday), last: Math.max(...deps.weekday),
     hw: baseDir.hw, express: true, baseTo: baseDir.to, baseDir,
+    weekendOwn: !!sd.weekendOwn,
     depsExplicit: deps, stopSet: new Set(sd.stops), stopNames: sd.stops.slice(),
   };
 }
@@ -1079,6 +1193,15 @@ function attachExpress(data, doc) {
 function ttUsable(dir) {
   // 2025-10-29 抓取的是工作日逐班图；周末没有逐班图，暂时也按这份图近似。
   return !!dir && !!dir.ttTrips && dir.ttTrips.length > 0;
+}
+function ttVariantsFor(dir) {
+  if (!ttUsable(dir)) return [dir].concat(dir.expDirs || []);
+  const hasWeekend = (dir.expDirs || []).some((e) => e.weekendOwn);
+  if (state.day === 'weekend' && hasWeekend) {
+    // 周末保留了工作日普通车，只把快车换成公开的周末快车表。
+    return dir.ttTrips.filter((t) => !t.express).concat(dir.expDirs);
+  }
+  return dir.ttTrips.slice();
 }
 function weekendOnWeekday() {
   return state.day === 'weekend';
@@ -1190,11 +1313,8 @@ function ttDirForCalib(dir, isExpress) {
 
 function calibVariants(dir) {
   const out = [dir];
-  if (ttUsable(dir)) {
-    if (dir.ttExp) out.push(dir.ttExp);
-  } else {
-    for (const e of dir.expDirs || []) out.push(e);
-  }
+  for (const e of (dir.expDirs || [])) out.push(e);
+  if (ttUsable(dir) && dir.ttExp && !out.includes(dir.ttExp)) out.push(dir.ttExp);
   return out;
 }
 
@@ -1847,6 +1967,7 @@ function activeTrains(line, dir, nowMin) {
   }
   for (const dep of deps) {
     if (dep < cutoff - 0.05) continue;
+    if (isDroppedTrip(dir, dep, dir.tripNo)) continue;
     const t = nowMin - dep;
     const pre = dwellWith(dir, dep, 0);
     const offs = offsetsOf(dir, dep);
@@ -1872,12 +1993,7 @@ function updateTrains(now) {
   }
   const variants = [];
   for (const dir of line.dirs) {
-    if (ttUsable(dir)) {
-      for (const trip of dir.ttTrips) variants.push(trip);
-    } else {
-      variants.push(dir);
-      for (const e of (dir.expDirs || [])) variants.push(e);
-    }
+    for (const d of ttVariantsFor(dir)) variants.push(d);
   }
   for (const dir of variants) {
     for (const { dep, t } of activeTrains(line, dir, nowMin)) {
@@ -2055,9 +2171,12 @@ function renderPanel(force) {
       if (here) time = '<div class="fcTime here">' + (atOrigin ? '始发' : '已到站') + '</div>';
       else if (soon) time = '<div class="fcTime soon">' + (atOrigin ? '即将始发' : '即将到站') + '</div>';
       else time = '<div class="fcTime"><strong>' + mm + '</strong><span>分</span><em>' + String(ss).padStart(2, '0') + '</em><span>秒</span></div>';
+      const tripNo = (x.d && x.d.tripNo) ? String(x.d.tripNo) : '';
       return '<div class="fcRow' + (k === 0 ? ' first' : '') + '">' +
         '<div class="fcMain">' +
-          '<div class="fcLabel">' + label + '<span class="fcSub">' + subText + '</span></div>' +
+          '<div class="fcLabel">' + label + '<span class="fcSub">' + subText + '</span>' +
+            '<button class="fcDrop" type="button" data-dir="' + line.dirs.indexOf(dir) + '" data-trip="' + encodeURIComponent(tripNo) + '" data-dep="' + Number(x.dep).toFixed(3) + '" title="这班不对，删掉">删</button>' +
+          '</div>' +
           '<div class="fcTo">往 ' + x.d.to + (x.d.express ? '<span class="expTag">快</span>' : '') + '</div>' +
         '</div>' +
         '<div class="fcRight">' + time +
@@ -2350,6 +2469,16 @@ function bindUI() {
   if (calibEta) calibEta.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); calibrationFromUI(); } });
   const calibReset = $('#calibReset');
   if (calibReset) calibReset.addEventListener('click', clearCalibration);
+  const forecast = $('#forecastPanel');
+  if (forecast) forecast.addEventListener('click', (e) => {
+    const btn = e.target.closest ? e.target.closest('.fcDrop') : null;
+    if (!btn || !state.line) return;
+    const dir = state.line.dirs[Number(btn.dataset.dir)];
+    if (!dir) return;
+    if (!confirm('删掉这班推演？今天这条线会把它隐藏。')) return;
+    const tripNo = decodeURIComponent(btn.dataset.trip || '');
+    dropTrip(dir, { d: { tripNo }, dep: Number(btn.dataset.dep) });
+  });
   const calibDir = $('#calibDir');
   if (calibDir) calibDir.addEventListener('change', renderCalibTrains);
   const calibExp = $('#calibExpress');
@@ -2438,6 +2567,7 @@ async function main() {
   }
   for (const l of state.data.lines) colorByName.set(l.name, l.color);
   state.calib = readCalib();
+  state.drops = readDrops();
   $('#dataVer').textContent = dataVerText();
   buildLineBar();
   bindUI();
@@ -2449,7 +2579,7 @@ async function main() {
     state.data.lines.find((l) => l.code === '1') || state.data.lines[0];
   selectLine(line, wantSt);
   state.day = dayTypeOf(nowSim());
-  globalThis.__gz = { state, selectLine, selectStation, renderMap, renderPanel, nowSim, tick, trainPos, dwellFor, depsFor, activeTrains, stationDwell, originDwellFor, dirShift, dirAnchor, remoteFor, refreshRemote, refreshStatus, renderStatus, normalizeStatus, activeStatus, statusLineInfo, statusWhen, normalizeNotices, activeNotices, noticeAt, stationEffect, lineEffect, noticeLabel, noticeWhen, refreshNotices, renderDataState, renderCalibTrains, calibrationInput, nextArrivalsAt, applyCalibration, clearCalibration, renderCalib, todayKeyShanghai, dwellWith, ensureExp, offsetsOf, dwellBase, lineBadgeHTML, applyTheme, cycleTheme, jumpToTime, resetToNow, currentTimeInput, setSpeed, showModal, hideModal, hideAllModals, openSpeedModal, openTimeModal, openNetModal, attachTimetable, ttUsable };
+  globalThis.__gz = { state, selectLine, selectStation, renderMap, renderPanel, nowSim, tick, trainPos, dwellFor, depsFor, activeTrains, stationDwell, originDwellFor, dirShift, dirAnchor, remoteFor, refreshRemote, refreshStatus, renderStatus, normalizeStatus, activeStatus, statusLineInfo, statusWhen, normalizeNotices, activeNotices, noticeAt, stationEffect, lineEffect, noticeLabel, noticeWhen, refreshNotices, renderDataState, renderCalibTrains, calibrationInput, nextArrivalsAt, applyCalibration, clearCalibration, renderCalib, todayKeyShanghai, dwellWith, ensureExp, offsetsOf, dwellBase, lineBadgeHTML, applyTheme, cycleTheme, jumpToTime, resetToNow, currentTimeInput, setSpeed, showModal, hideModal, hideAllModals, openSpeedModal, openTimeModal, openNetModal, attachTimetable, ttUsable, dropTrip, isDroppedTrip, localDrops, remoteDrops };
   tick(true);
   initStatus();
   initNotices();
