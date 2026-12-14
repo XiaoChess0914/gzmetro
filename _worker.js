@@ -31,9 +31,10 @@ const hash = async (s) => {
 };
 
 async function aggregate(db, line, dir, date) {
+  const since = Date.now() - W;
   const r = await db.prepare(
-    'SELECT shift,created_at FROM reports WHERE line_id=? AND dir_to=? AND service_date=? AND created_at>=? ORDER BY created_at DESC LIMIT 200'
-  ).bind(line, dir, date, Date.now() - W).all();
+    'SELECT shift,created_at FROM reports WHERE line_id=? AND dir_to=? AND service_date=? AND created_at>=? AND shift<>-999 ORDER BY created_at DESC LIMIT 200'
+  ).bind(line, dir, date, since).all();
   const rows = (r && r.results) || [];
   const a = rows.map((x) => Number(x.shift)).filter(Number.isFinite).sort((x, y) => x - y);
   let shift = 0;
@@ -42,11 +43,29 @@ async function aggregate(db, line, dir, date) {
     shift = a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2;
     shift = Math.round(shift * 10) / 10;
   }
+  // 删班复用 reports 表：shift=-999，base_eta 存发车分钟，station_name 存 DROP:<tripNo>。
+  // 这样不用改 D1 表结构，旧数据也不受影响。
+  // 删班不按 45 分钟窗口过期：同一天内一直有效，避免早上删的班次中午又冒出来。
+  const dr = await db.prepare(
+    'SELECT station_name,base_eta,created_at FROM reports WHERE line_id=? AND dir_to=? AND service_date=? AND shift=-999 ORDER BY created_at DESC LIMIT 200'
+  ).bind(line, dir, date).all();
+  const seen = new Set();
+  const drops = [];
+  for (const x of ((dr && dr.results) || [])) {
+    const name = String(x.station_name || '');
+    const tripNo = name.startsWith('DROP:') ? name.slice(5) : '';
+    const dep = Number(x.base_eta);
+    const key = tripNo || ('@' + dep.toFixed(3));
+    if (seen.has(key)) continue;
+    seen.add(key);
+    drops.push({ tripNo, dep, createdAt: Number(x.created_at) || 0 });
+  }
   return {
     shift,
     count: a.length,
     updatedAt: Math.max(0, ...rows.map((x) => Number(x.created_at) || 0)),
     windowMin: 45,
+    drops,
   };
 }
 
@@ -70,16 +89,23 @@ async function postReports(request, env) {
   const name = String(body.stationName || '').trim();
   const date = String(body.serviceDate || '').trim();
   const idx = Number(body.stationIdx);
+  const isDrop = body.drop === true || body.drop === 'true';
   const baseEta = Number(body.baseEta);
   const actual = Number(body.actualMin);
+  const tripNo = String(body.tripNo || '').trim();
+  const dropDep = Number(body.dep);
   const cid = String(body.clientId || '').slice(0, 64);
-  if (!/^[A-Za-z0-9_-]{1,32}$/.test(line) || !dir || dir.length > 40 || !name || name.length > 40 ||
-      date !== today() || !Number.isInteger(idx) || idx < 0 || idx > 200 ||
-      !Number.isFinite(baseEta) || baseEta < -60 || baseEta > 180 ||
+  const commonOk = /^[A-Za-z0-9_-]{1,32}$/.test(line) && dir && dir.length <= 40 && name && name.length <= 40 &&
+    date === today() && Number.isInteger(idx) && idx >= 0 && idx <= 200;
+  if (!commonOk) return json({ ok: false, error: '参数不合法，或不是上海时区今天' }, 400, env);
+  if (isDrop) {
+    if (!tripNo || tripNo.length > 40 || !Number.isFinite(dropDep) || dropDep < 0 || dropDep > 1800) {
+      return json({ ok: false, error: '删班参数不合法：需要 tripNo 和 0–1800 的 dep' }, 400, env);
+    }
+  } else if (!Number.isFinite(baseEta) || baseEta < -60 || baseEta > 180 ||
       !Number.isFinite(actual) || actual < 0 || actual > 30) {
     return json({ ok: false, error: '参数不合法，或不是上海时区今天' }, 400, env);
   }
-  const shift = Math.round(Math.max(-60, Math.min(60, actual - baseEta)) * 10) / 10;
   const ip = request.headers.get('CF-Connecting-IP') ||
     String(request.headers.get('X-Forwarded-For') || '').split(',')[0].trim() || 'local';
   const ipHash = await hash(ip + '|' + (env.IP_SALT || 'gzmetro-sync'));
@@ -89,9 +115,17 @@ async function postReports(request, env) {
   if (Number((c && c.n) || 0) >= RATE_MAX) {
     return json({ ok: false, error: '提交太频繁，请一分钟后再试' }, 429, env);
   }
-  await env.DB.prepare(
-    'INSERT INTO reports (line_id,dir_to,station_idx,station_name,service_date,base_eta,actual_min,shift,client_id,ip_hash,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)'
-  ).bind(line, dir, idx, name, date, baseEta, actual, shift, cid, ipHash, Date.now()).run();
+  if (isDrop) {
+    const tag = ('DROP:' + tripNo).slice(0, 40);
+    await env.DB.prepare(
+      'INSERT INTO reports (line_id,dir_to,station_idx,station_name,service_date,base_eta,actual_min,shift,client_id,ip_hash,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)'
+    ).bind(line, dir, idx, tag, date, dropDep, 0, -999, cid, ipHash, Date.now()).run();
+  } else {
+    const shift = Math.round(Math.max(-60, Math.min(60, actual - baseEta)) * 10) / 10;
+    await env.DB.prepare(
+      'INSERT INTO reports (line_id,dir_to,station_idx,station_name,service_date,base_eta,actual_min,shift,client_id,ip_hash,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)'
+    ).bind(line, dir, idx, name, date, baseEta, actual, shift, cid, ipHash, Date.now()).run();
+  }
   const a = await aggregate(env.DB, line, dir, date);
   return json(Object.assign({ ok: true, line, dir, date }, a), 200, env);
 }
@@ -767,7 +801,8 @@ async function getNotices(env, request) {
   if (fb.length) {
     return json({ ok: true, service: 'gzmetro-notices', updatedAt: Date.now(), cached: true, items: fb }, 200, env);
   }
-  return json({ ok: false, error: '后台公告缓存为空，等待定时任务刷新' }, 503, env);
+  // 没有有效公告时返回空列表，前端显示“当前无官方运营事件”，避免把空缓存误报成更新失败
+  return json({ ok: true, service: 'gzmetro-notices', updatedAt: Date.now(), cached: true, stale: true, items: [] }, 200, env);
 }
 
 async function importNotices(env, request) {

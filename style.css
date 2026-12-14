@@ -1,3 +1,29 @@
+
+/* 站台屏样式（主站右侧预报） */
+.pidPanel{border:1px solid var(--fc-line);border-radius:2px;background:var(--fc-bg);overflow:hidden}
+.pidTop{display:flex;align-items:center;gap:6px;padding:5px 8px;min-height:44px;line-height:1.15}
+.pidStation{display:flex;flex-direction:column;min-width:0;flex:0 0 auto}
+.pidStation b{font-size:15px;font-weight:800;letter-spacing:.4px;white-space:nowrap}
+.pidStation em{font-style:normal;font-size:7.5px;opacity:.9;margin-top:1px;white-space:nowrap}
+.pidDir{font-size:10px;font-weight:700;white-space:nowrap;opacity:.95;flex:0 0 auto}
+.pidDateTime{margin-left:auto;display:flex;align-items:baseline;gap:5px;font-size:8px;white-space:nowrap;flex:0 0 auto}
+.pidDateTime b{font-size:14px;font-weight:800;letter-spacing:.2px}
+.pidWeather{display:flex;flex-direction:column;font-size:7px;line-height:1.3;white-space:nowrap;opacity:.95;flex:0 0 auto}
+.pidWeather b{font-size:8px;font-weight:700}
+.pidLogo{height:18px;width:auto;margin-left:2px;flex:0 0 auto;display:block}
+.pidRow{display:grid;grid-template-columns:1.05fr 1fr 1fr;gap:5px;padding:6px 8px;border-top:1px solid var(--fc-line);background:var(--fc-bg)}
+.pidRow.first{background:var(--fc-first);box-shadow:inset 3px 0 0 var(--fc-red)}
+.pidItem{min-width:0;border-right:1px solid var(--fc-line);padding-right:5px}
+.pidItem:last-child{border-right:0;padding-right:0}
+.pidLine{display:flex;align-items:baseline;gap:2px;font-size:8.5px;line-height:1.25;white-space:nowrap;overflow:hidden}
+.pidK{color:var(--fc-dim);flex:0 0 auto;font-size:8px}
+.pidV{color:var(--fc-red);font-weight:800;font-size:12px;overflow:hidden;text-overflow:ellipsis}
+.pidItem:nth-child(2) .pidV,.pidItem:nth-child(3) .pidV{color:var(--fc-text);font-size:10.5px}
+.pidEn{font-size:6.8px;color:var(--fc-dim);margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.2}
+.pidDrop{align-self:center;padding:0 3px;border:1px solid var(--fc-line);border-radius:2px;background:transparent;color:var(--fc-dim);font-size:7px;line-height:1.3;margin-left:2px;flex:0 0 auto}
+.pidDrop:hover{color:var(--fc-red);border-color:var(--fc-red)}
+.pidExp{display:inline-block;background:var(--fc-red);color:#fff;font-size:7px;font-weight:700;padding:0 3px;border-radius:2px;margin-left:3px;line-height:1.35;flex:0 0 auto}
+.pidEmpty{padding:14px 10px;text-align:center;color:var(--fc-dim);font-size:11px;line-height:1.7;background:var(--fc-bg)}
 :root{
   color-scheme:light;
   --bg:#f2f3f5; --top-bg:#ffffff; --panel:#ffffff; --stage:#ffffff; --card:#ffffff;
@@ -451,4 +477,19 @@ html:fullscreen body,html:-webkit-full-screen body{height:100dvh;overflow:hidden
 
 @media (max-width:700px){
   html:fullscreen body,html:-webkit-full-screen body{height:auto;min-height:100dvh;overflow-y:auto}
+}
+
+@media (min-width:701px) and (max-width:1280px), (min-width:701px) and (max-height:720px){
+  .pidStation b{font-size:13px}
+  .pidStation em{font-size:6.5px}
+  .pidDateTime{font-size:7px;gap:3px}
+  .pidDateTime b{font-size:12px}
+  .pidWeather{font-size:6px}
+  .pidWeather b{font-size:6.5px}
+  .pidLogo{height:16px}
+  .pidRow{padding:4px 5px;gap:3px}
+  .pidK{font-size:7px}
+  .pidV{font-size:10px}
+  .pidItem:nth-child(2) .pidV,.pidItem:nth-child(3) .pidV{font-size:9px}
+  .pidEn{font-size:5.8px}
 }

@@ -57,6 +57,7 @@ const state = {
   noticesError: '',
   noticesOk: false,
   noticesUpdatedAt: 0,
+  weather: null,
   dataMin: -1,
   view: { z: 1, x: 0, y: 0 },
   trains: [],
@@ -84,6 +85,31 @@ function fmtHMS(min) {
 }
 function fmtClock(d) {
   return [d.getHours(), d.getMinutes(), d.getSeconds()].map((x) => String(x).padStart(2, '0')).join(':');
+}
+function fmtDateCN(d) {
+  return d.getFullYear() + '年' + (d.getMonth() + 1) + '月' + d.getDate() + '日';
+}
+function windName(deg) {
+  const a = ['北','东北','东','东南','南','西南','西','西北'];
+  return a[Math.round(((deg || 0) % 360) / 45) % 8];
+}
+function beaufort(kmh) {
+  const v = kmh || 0;
+  if (v < 1) return 0; if (v < 6) return 1; if (v < 12) return 2; if (v < 20) return 3;
+  if (v < 29) return 4; if (v < 39) return 5; if (v < 50) return 6; if (v < 62) return 7;
+  if (v < 75) return 8; if (v < 89) return 9; if (v < 103) return 10; return 11;
+}
+async function refreshWeather() {
+  try {
+    const r = await fetch('https://api.open-meteo.com/v1/forecast?latitude=23.13&longitude=113.26&current=temperature_2m,relative_humidity_2m,wind_speed_10m,wind_direction_10m&timezone=Asia%2FShanghai', { cache: 'no-store' });
+    const j = await r.json();
+    const c = j.current || {};
+    state.weather = {
+      temp: c.temperature_2m,
+      humidity: c.relative_humidity_2m,
+      wind: windName(c.wind_direction_10m) + '风 ' + beaufort(c.wind_speed_10m) + '级',
+    };
+  } catch {}
 }
 function nowSim() {
   if (!state.timeOverride && state.speed === 1) return new Date();
@@ -2139,52 +2165,73 @@ function renderPanel(force) {
     return;
   }
 
+  const light = isLightHex(line.color);
+  const ink = light ? '#1d2228' : '#fff';
+  const logoSrc = light ? 'logo.png' : 'logo-dark.png';
+  const dateText = fmtDateCN(now);
+  const clockText = fmtClock(now).slice(0, 5);
+  const w = state.weather || {};
+  const tempText = w.temp != null ? '温度 ' + Number(w.temp).toFixed(1) + '℃' : '温度 --℃';
+  const humText = w.humidity != null ? '湿度 ' + Math.round(Number(w.humidity)) + '%' : '湿度 --';
+  const windText = w.wind || '风 --';
+  const stationEn = (s) => (s && s.en) || '';
+  const stationObj = (name) => line.stations.find((s) => s.name === name);
+
+  const header = (dir) => '<div class="pidTop" style="background:' + line.color + ';color:' + ink + '">' +
+    '<div class="pidStation"><b>' + st.name + '</b><em>' + stationEn(st) + '</em></div>' +
+    '<div class="pidDateTime"><span>' + dateText + '</span><b>' + clockText + '</b></div>' +
+    '<div class="pidWeather"><b>' + tempText + '</b><span>' + humText + '</span><span>' + windText + '</span></div>' +
+    '<img class="pidLogo" src="' + logoSrc + '" alt="广州地铁">' +
+  '</div>';
+
   const renderDir = (dir) => {
     const list = nextArrivalsAt(dir, state.station, nowMin, 3);
-    const total = list.length;
-    const head = '<div class="fcHead"><div class="fcTitle"><i></i>往 ' + dir.to + '</div>' +
-      '<div class="fcMeta">' + (total ? '接下来 ' + total + ' 班' : '暂无') + '</div></div>';
     if (!list.length) {
-      return '<section class="fcPanel">' + head + '<div class="fcEmpty">' + (state.trains.length
+      return '<section class="pidPanel">' + header(dir) + '<div class="pidEmpty">' + (state.trains.length
         ? '本方向末班已过<br>线上还有 ' + state.trains.length + ' 列车在跑完区间'
         : '本方向暂无后续列车') + '</div></section>';
     }
     if (list[0].at - nowMin > 60) {
-      return '<section class="fcPanel">' + head + '<div class="fcEmpty">现在非运营时间<br>今日首班约 ' + fmtHM(list[0].at) + '</div></section>';
+      return '<section class="pidPanel">' + header(dir) + '<div class="pidEmpty">现在非运营时间<br>今日首班约 ' + fmtHM(list[0].at) + '</div></section>';
     }
     const rows = list.map((x, k) => {
       const atOrigin = x.j === 0;
       const ref = atOrigin ? x.dep : x.at;
       const diff = Math.max(0, ref - nowMin);
-      const totalSec = Math.round(diff * 60);
-      const mm = Math.floor(totalSec / 60);
-      const ss = totalSec % 60;
       const here = nowMin >= x.at - 0.05 && nowMin <= x.leave + 0.05;
-      const soon = diff < 0.7;
-      const pos = trainPos(line, x.d, nowMin - x.dep, x.dep);
-      const stops = atOrigin ? 0 : ((pos.dwelling && pos.B === st) ? 0 : stopsAhead(line, x.d, state.station, pos));
-      const sub = atOrigin ? '等待发车' : (here ? '停站中' : '下站 ' + nextStopLabel(line, x.d, pos));
-      const subText = sub + (stops > 0 ? ' · 还有 ' + stops + ' 站' : '');
-      const close = list.some((y) => y !== x && Math.abs(y.at - x.at) < 1 && (!!y.d.express !== !!x.d.express));
-      const label = ['本次列车', '下一班', '第三班'][k] + ' · ' + (x.d.express ? '快车' : '普通车');
-      let time;
-      if (here) time = '<div class="fcTime here">' + (atOrigin ? '始发' : '已到站') + '</div>';
-      else if (soon) time = '<div class="fcTime soon">' + (atOrigin ? '即将始发' : '即将到站') + '</div>';
-      else time = '<div class="fcTime"><strong>' + mm + '</strong><span>分</span><em>' + String(ss).padStart(2, '0') + '</em><span>秒</span></div>';
+      const labelCn = ['本趟', '下一趟', '第三趟'][k];
+      const labelEn = ['This train', 'Next train', 'Third train'][k];
+      let val, valEn;
+      if (atOrigin) {
+        if (diff < 1) { val = '即将始发'; valEn = 'Departing'; }
+        else { const m = Math.floor(diff); val = m + '分钟'; valEn = m + ' Min'; }
+      } else if (here) {
+        val = k === 0 ? '列车到站' : '已到站';
+        valEn = 'Arriving';
+      } else if (diff < 0.7) {
+        val = '即将到站'; valEn = 'Arriving';
+      } else {
+        const m = Math.floor(diff);
+        val = m + '分钟'; valEn = m + ' Min';
+      }
+      let nextCn = '请勿上车';
+      const ord = x.d.order;
+      for (let k = x.j + 1; k < ord.length; k++) {
+        if (isStopAt(x.d, k)) { nextCn = line.stations[ord[k]].name; break; }
+      }
+      const nextEn = nextCn === '请勿上车' ? 'Not get on train' : stationEn(stationObj(nextCn));
+      const toObj = stationObj(x.d.to);
+      const toEn = stationEn(toObj);
       const tripNo = (x.d && x.d.tripNo) ? String(x.d.tripNo) : '';
-      return '<div class="fcRow' + (k === 0 ? ' first' : '') + '">' +
-        '<div class="fcMain">' +
-          '<div class="fcLabel">' + label + '<span class="fcSub">' + subText + '</span>' +
-            '<button class="fcDrop" type="button" data-dir="' + line.dirs.indexOf(dir) + '" data-trip="' + encodeURIComponent(tripNo) + '" data-dep="' + Number(x.dep).toFixed(3) + '" title="这班不对，删掉">删</button>' +
-          '</div>' +
-          '<div class="fcTo">往 ' + x.d.to + (x.d.express ? '<span class="expTag">快</span>' : '') + '</div>' +
-        '</div>' +
-        '<div class="fcRight">' + time +
-          '<div class="fcAt">' + (close ? fmtHMS(ref) : fmtHM(ref)) + (atOrigin ? ' 发车' : ' 到站') + '</div>' +
-        '</div>' +
+      const drop = '<button class="fcDrop pidDrop" type="button" data-dir="' + line.dirs.indexOf(dir) + '" data-trip="' + encodeURIComponent(tripNo) + '" data-dep="' + Number(x.dep).toFixed(3) + '" title="这班不对，删掉">删</button>';
+      const exp = x.d.express ? '<span class="pidExp">快车</span>' : '';
+      return '<div class="pidRow' + (k === 0 ? ' first' : '') + '">' +
+        '<div class="pidItem"><div class="pidLine"><span class="pidK">' + labelCn + '：</span><span class="pidV">' + val + '</span>' + drop + '</div><div class="pidEn">' + labelEn + ' : ' + valEn + '</div></div>' +
+        '<div class="pidItem"><div class="pidLine"><span class="pidK">下一站：</span><span class="pidV">' + nextCn + '</span></div><div class="pidEn">Next station : ' + nextEn + '</div></div>' +
+        '<div class="pidItem"><div class="pidLine"><span class="pidK">开往：</span><span class="pidV">' + x.d.to + '</span>' + exp + '</div><div class="pidEn">Towards : ' + toEn + '</div></div>' +
       '</div>';
     }).join('');
-    return '<section class="fcPanel">' + head + rows + '</section>';
+    return '<section class="pidPanel">' + header(dir) + rows + '</section>';
   };
   el.innerHTML = '<div class="fcWrap">' + line.dirs.map(renderDir).join('') + '</div>';
 }
@@ -2579,10 +2626,12 @@ async function main() {
     state.data.lines.find((l) => l.code === '1') || state.data.lines[0];
   selectLine(line, wantSt);
   state.day = dayTypeOf(nowSim());
-  globalThis.__gz = { state, selectLine, selectStation, renderMap, renderPanel, nowSim, tick, trainPos, dwellFor, depsFor, activeTrains, stationDwell, originDwellFor, dirShift, dirAnchor, remoteFor, refreshRemote, refreshStatus, renderStatus, normalizeStatus, activeStatus, statusLineInfo, statusWhen, normalizeNotices, activeNotices, noticeAt, stationEffect, lineEffect, noticeLabel, noticeWhen, refreshNotices, renderDataState, renderCalibTrains, calibrationInput, nextArrivalsAt, applyCalibration, clearCalibration, renderCalib, todayKeyShanghai, dwellWith, ensureExp, offsetsOf, dwellBase, lineBadgeHTML, applyTheme, cycleTheme, jumpToTime, resetToNow, currentTimeInput, setSpeed, showModal, hideModal, hideAllModals, openSpeedModal, openTimeModal, openNetModal, attachTimetable, ttUsable, dropTrip, isDroppedTrip, localDrops, remoteDrops };
+  globalThis.__gz = { state, selectLine, selectStation, renderMap, renderPanel, nowSim, tick, trainPos, dwellFor, depsFor, activeTrains, stationDwell, originDwellFor, dirShift, dirAnchor, remoteFor, refreshRemote, refreshStatus, renderStatus, normalizeStatus, activeStatus, statusLineInfo, statusWhen, normalizeNotices, activeNotices, noticeAt, stationEffect, lineEffect, noticeLabel, noticeWhen, refreshNotices, renderDataState, renderCalibTrains, calibrationInput, nextArrivalsAt, applyCalibration, clearCalibration, renderCalib, todayKeyShanghai, dwellWith, ensureExp, offsetsOf, dwellBase, lineBadgeHTML, applyTheme, cycleTheme, jumpToTime, resetToNow, currentTimeInput, setSpeed, showModal, hideModal, hideAllModals, openSpeedModal, openTimeModal, openNetModal, attachTimetable, ttUsable, dropTrip, isDroppedTrip, localDrops, remoteDrops, refreshWeather };
   tick(true);
   initStatus();
   initNotices();
+  refreshWeather();
+  setInterval(refreshWeather, 10 * 60 * 1000);
   setInterval(() => tick(false), 250);
   if (syncEnabled()) {
     const pollMs = Number(SYNC.pollMs) || 30000;
