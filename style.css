@@ -1,25 +1,25 @@
 
 /* 站台屏样式（主站右侧预报） */
 .pidPanel{border:1px solid var(--fc-line);border-radius:2px;background:var(--fc-bg);overflow:hidden}
-.pidTop{display:flex;align-items:center;gap:6px;padding:5px 8px;min-height:44px;line-height:1.15}
+.pidTop{display:flex;align-items:center;gap:4px;padding:4px 6px;min-height:40px;line-height:1.15;overflow:hidden}
 .pidStation{display:flex;flex-direction:column;min-width:0;flex:0 0 auto}
-.pidStation b{font-size:15px;font-weight:800;letter-spacing:.4px;white-space:nowrap}
-.pidStation em{font-style:normal;font-size:7.5px;opacity:.9;margin-top:1px;white-space:nowrap}
+.pidStation b{font-size:13px;font-weight:800;letter-spacing:.2px;white-space:nowrap}
+.pidStation em{font-style:normal;font-size:6.5px;opacity:.9;margin-top:1px;white-space:normal;overflow-wrap:anywhere}
 .pidDir{font-size:10px;font-weight:700;white-space:nowrap;opacity:.95;flex:0 0 auto}
-.pidDateTime{margin-left:auto;display:flex;align-items:baseline;gap:5px;font-size:8px;white-space:nowrap;flex:0 0 auto}
-.pidDateTime b{font-size:14px;font-weight:800;letter-spacing:.2px}
-.pidWeather{display:flex;flex-direction:column;font-size:7px;line-height:1.3;white-space:nowrap;opacity:.95;flex:0 0 auto}
-.pidWeather b{font-size:8px;font-weight:700}
-.pidLogo{height:18px;width:auto;margin-left:2px;flex:0 0 auto;display:block}
+.pidDateTime{margin-left:auto;display:flex;align-items:baseline;gap:2px;font-size:7px;white-space:nowrap;flex:0 0 auto}
+.pidDateTime b{font-size:12px;font-weight:800;letter-spacing:.1px}
+.pidWeather{display:flex;flex-direction:column;font-size:6px;line-height:1.3;white-space:nowrap;opacity:.95;flex:0 0 auto}
+.pidWeather b{font-size:6.5px;font-weight:700}
+.pidLogo{height:16px;width:auto;margin-left:0;flex:0 0 auto;display:block}
 .pidRow{display:grid;grid-template-columns:1.05fr 1fr 1fr;gap:5px;padding:6px 8px;border-top:1px solid var(--fc-line);background:var(--fc-bg)}
 .pidRow.first{background:var(--fc-first);box-shadow:inset 3px 0 0 var(--fc-red)}
 .pidItem{min-width:0;border-right:1px solid var(--fc-line);padding-right:5px}
 .pidItem:last-child{border-right:0;padding-right:0}
-.pidLine{display:flex;align-items:baseline;gap:2px;font-size:8.5px;line-height:1.25;white-space:nowrap;overflow:hidden}
+.pidLine{display:flex;align-items:baseline;flex-wrap:wrap;gap:2px;font-size:8.5px;line-height:1.25;white-space:normal;overflow:visible}
 .pidK{color:var(--fc-dim);flex:0 0 auto;font-size:8px}
-.pidV{color:var(--fc-red);font-weight:800;font-size:12px;overflow:hidden;text-overflow:ellipsis}
+.pidV{color:var(--fc-red);font-weight:800;font-size:11px;overflow:visible;white-space:normal;word-break:break-word;line-height:1.15}
 .pidItem:nth-child(2) .pidV,.pidItem:nth-child(3) .pidV{color:var(--fc-text);font-size:10.5px}
-.pidEn{font-size:6.8px;color:var(--fc-dim);margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.2}
+.pidEn{font-size:6.8px;color:var(--fc-dim);margin-top:1px;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;line-height:1.2}
 .pidDrop{align-self:center;padding:0 3px;border:1px solid var(--fc-line);border-radius:2px;background:transparent;color:var(--fc-dim);font-size:7px;line-height:1.3;margin-left:2px;flex:0 0 auto}
 .pidDrop:hover{color:var(--fc-red);border-color:var(--fc-red)}
 .pidExp{display:inline-block;background:var(--fc-red);color:#fff;font-size:7px;font-weight:700;padding:0 3px;border-radius:2px;margin-left:3px;line-height:1.35;flex:0 0 auto}
