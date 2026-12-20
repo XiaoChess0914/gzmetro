@@ -1,26 +1,28 @@
 
 /* 站台屏样式（主站右侧预报） */
+.fcWrap.pidBoard{display:block;gap:0;border:1px solid var(--fc-line);border-radius:2px;background:var(--fc-bg);overflow:hidden}
+.pidBoard .pidPanel{border:0;border-radius:0;background:transparent;overflow:visible}
 .pidPanel{border:1px solid var(--fc-line);border-radius:2px;background:var(--fc-bg);overflow:hidden}
-.pidTop{display:flex;align-items:center;gap:4px;padding:4px 6px;min-height:40px;line-height:1.15;overflow:hidden}
-.pidStation{display:flex;flex-direction:column;min-width:0;flex:0 0 auto}
-.pidStation b{font-size:13px;font-weight:800;letter-spacing:.2px;white-space:nowrap}
-.pidStation em{font-style:normal;font-size:6.5px;opacity:.9;margin-top:1px;white-space:normal;overflow-wrap:anywhere}
-.pidDir{font-size:10px;font-weight:700;white-space:nowrap;opacity:.95;flex:0 0 auto}
-.pidDateTime{margin-left:auto;display:flex;align-items:baseline;gap:2px;font-size:7px;white-space:nowrap;flex:0 0 auto}
-.pidDateTime b{font-size:12px;font-weight:800;letter-spacing:.1px}
-.pidWeather{display:flex;flex-direction:column;font-size:6px;line-height:1.3;white-space:nowrap;opacity:.95;flex:0 0 auto}
-.pidWeather b{font-size:6.5px;font-weight:700}
-.pidLogo{height:16px;width:auto;margin-left:0;flex:0 0 auto;display:block}
-.pidRow{display:grid;grid-template-columns:1.05fr 1fr 1fr;gap:5px;padding:6px 8px;border-top:1px solid var(--fc-line);background:var(--fc-bg)}
+.pidTop{display:flex;align-items:center;gap:6px;padding:6px 8px;min-height:48px;line-height:1.18;overflow:visible;min-width:0}
+.pidStation{display:flex;flex-direction:column;min-width:0;flex:0 1 auto}
+.pidStation b{font-size:17px;font-weight:700;letter-spacing:.2px;white-space:nowrap}
+.pidStation em{font-style:normal;font-size:7.4px;opacity:.9;margin-top:1px;white-space:normal;overflow-wrap:anywhere;line-height:1.15}
+.pidDateTime{margin-left:auto;display:flex;align-items:baseline;gap:3px;font-size:7.5px;white-space:nowrap;flex:0 0 auto}
+.pidDateTime b{font-size:14px;font-weight:700;letter-spacing:.1px}
+.pidWeather{display:flex;flex-direction:column;font-size:6.6px;line-height:1.3;white-space:nowrap;opacity:.95;flex:0 0 auto}
+.pidWeather b{font-size:7px;font-weight:600}
+.pidLogo{height:21px;width:auto;margin-left:0;flex:0 0 auto;display:block}
+.pidDirHead{display:flex;align-items:center;gap:6px;padding:5px 8px;border-top:1px solid var(--fc-line);background:var(--fc-bg);font-size:11.5px;font-weight:700;color:var(--fc-text);line-height:1.25}
+.pidDirHead::before{content:'';width:3px;height:12px;background:var(--c);border-radius:1px;flex:0 0 auto}
+.pidRow{display:grid;grid-template-columns:1.05fr 1fr 1fr 16px;gap:5px;align-items:start;padding:6px 8px;border-top:1px solid var(--fc-line);background:var(--fc-bg)}
 .pidRow.first{background:var(--fc-first);box-shadow:inset 3px 0 0 var(--fc-red)}
-.pidItem{min-width:0;border-right:1px solid var(--fc-line);padding-right:5px}
-.pidItem:last-child{border-right:0;padding-right:0}
+.pidItem{min-width:0;border-right:0;padding-right:0}
 .pidLine{display:flex;align-items:baseline;flex-wrap:wrap;gap:2px;font-size:8.5px;line-height:1.25;white-space:normal;overflow:visible}
 .pidK{color:var(--fc-dim);flex:0 0 auto;font-size:8px}
-.pidV{color:var(--fc-red);font-weight:800;font-size:11px;overflow:visible;white-space:normal;word-break:break-word;line-height:1.15}
-.pidItem:nth-child(2) .pidV,.pidItem:nth-child(3) .pidV{color:var(--fc-text);font-size:10.5px}
+.pidV{color:var(--fc-red);font-weight:700;font-size:11.5px;overflow:visible;white-space:normal;word-break:break-word;line-height:1.15}
+.pidItem:nth-child(2) .pidV,.pidItem:nth-child(3) .pidV{color:var(--fc-text);font-size:10.5px;font-weight:600}
 .pidEn{font-size:6.8px;color:var(--fc-dim);margin-top:1px;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;line-height:1.2}
-.pidDrop{align-self:center;padding:0 3px;border:1px solid var(--fc-line);border-radius:2px;background:transparent;color:var(--fc-dim);font-size:7px;line-height:1.3;margin-left:2px;flex:0 0 auto}
+.pidDrop{justify-self:center;align-self:start;margin-top:1px;padding:0;width:16px;height:18px;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--fc-line);border-radius:2px;background:transparent;color:var(--fc-dim);font-size:7px;line-height:1}
 .pidDrop:hover{color:var(--fc-red);border-color:var(--fc-red)}
 .pidExp{display:inline-block;background:var(--fc-red);color:#fff;font-size:7px;font-weight:700;padding:0 3px;border-radius:2px;margin-left:3px;line-height:1.35;flex:0 0 auto}
 .pidEmpty{padding:14px 10px;text-align:center;color:var(--fc-dim);font-size:11px;line-height:1.7;background:var(--fc-bg)}
@@ -480,16 +482,37 @@ html:fullscreen body,html:-webkit-full-screen body{height:100dvh;overflow:hidden
 }
 
 @media (min-width:701px) and (max-width:1280px), (min-width:701px) and (max-height:720px){
-  .pidStation b{font-size:13px}
-  .pidStation em{font-size:6.5px}
-  .pidDateTime{font-size:7px;gap:3px}
-  .pidDateTime b{font-size:12px}
+  .pidTop{min-height:40px;padding:4px 6px;gap:4px}
+  .pidStation b{font-size:14.5px}
+  .pidStation em{font-size:6.8px}
+  .pidDateTime{font-size:7px;gap:2px}
+  .pidDateTime b{font-size:12.5px}
   .pidWeather{font-size:6px}
   .pidWeather b{font-size:6.5px}
-  .pidLogo{height:16px}
-  .pidRow{padding:4px 5px;gap:3px}
-  .pidK{font-size:7px}
-  .pidV{font-size:10px}
-  .pidItem:nth-child(2) .pidV,.pidItem:nth-child(3) .pidV{font-size:9px}
-  .pidEn{font-size:5.8px}
+  .pidLogo{height:17px}
+  .pidDirHead{font-size:10px;padding:4px 6px}
+  .pidRow{padding:5px 6px;gap:4px;grid-template-columns:1.05fr 1fr 1fr 15px}
+  .pidK{font-size:7.4px}
+  .pidV{font-size:10.5px}
+  .pidItem:nth-child(2) .pidV,.pidItem:nth-child(3) .pidV{font-size:9.5px}
+  .pidEn{font-size:6.1px}
+  .pidDrop{width:15px;height:17px}
+}
+
+@media (max-width:700px){
+  .pidTop{flex-wrap:nowrap;gap:5px;padding:6px 7px;min-height:46px}
+  .pidStation b{font-size:16px}
+  .pidStation em{font-size:7px}
+  .pidDateTime{font-size:7px;gap:2px}
+  .pidDateTime b{font-size:13px}
+  .pidWeather{font-size:6.2px}
+  .pidWeather b{font-size:6.6px}
+  .pidLogo{height:18px}
+  .pidDirHead{font-size:10.5px;padding:5px 7px}
+  .pidRow{grid-template-columns:1.05fr 1fr 1fr 15px;gap:4px;padding:5px 7px}
+  .pidK{font-size:7.5px}
+  .pidV{font-size:10.5px}
+  .pidItem:nth-child(2) .pidV,.pidItem:nth-child(3) .pidV{font-size:9.5px}
+  .pidEn{font-size:6.1px}
+  .pidDrop{width:15px;height:17px}
 }

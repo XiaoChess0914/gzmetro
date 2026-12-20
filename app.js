@@ -2177,22 +2177,23 @@ function renderPanel(force) {
   const stationEn = (s) => (s && s.en) || '';
   const stationObj = (name) => line.stations.find((s) => s.name === name);
 
-  const header = (dir) => '<div class="pidTop" style="background:' + line.color + ';color:' + ink + '">' +
+  const header = () => '<div class="pidTop" style="background:' + line.color + ';color:' + ink + '">' +
     '<div class="pidStation"><b>' + st.name + '</b><em>' + stationEn(st) + '</em></div>' +
     '<div class="pidDateTime"><span>' + dateText + '</span><b>' + clockText + '</b></div>' +
     '<div class="pidWeather"><b>' + tempText + '</b><span>' + humText + '</span><span>' + windText + '</span></div>' +
     '<img class="pidLogo" src="' + logoSrc + '" alt="广州地铁">' +
   '</div>';
+  const dirHead = (dir) => '<div class="pidDirHead" style="--c:' + line.color + '"><span>往 ' + dir.to + '</span></div>';
 
   const renderDir = (dir) => {
     const list = nextArrivalsAt(dir, state.station, nowMin, 3);
     if (!list.length) {
-      return '<section class="pidPanel">' + header(dir) + '<div class="pidEmpty">' + (state.trains.length
+      return '<section class="pidPanel">' + dirHead(dir) + '<div class="pidEmpty">' + (state.trains.length
         ? '本方向末班已过<br>线上还有 ' + state.trains.length + ' 列车在跑完区间'
         : '本方向暂无后续列车') + '</div></section>';
     }
     if (list[0].at - nowMin > 60) {
-      return '<section class="pidPanel">' + header(dir) + '<div class="pidEmpty">现在非运营时间<br>今日首班约 ' + fmtHM(list[0].at) + '</div></section>';
+      return '<section class="pidPanel">' + dirHead(dir) + '<div class="pidEmpty">现在非运营时间<br>今日首班约 ' + fmtHM(list[0].at) + '</div></section>';
     }
     const rows = list.map((x, k) => {
       const atOrigin = x.j === 0;
@@ -2226,14 +2227,15 @@ function renderPanel(force) {
       const drop = '<button class="fcDrop pidDrop" type="button" data-dir="' + line.dirs.indexOf(dir) + '" data-trip="' + encodeURIComponent(tripNo) + '" data-dep="' + Number(x.dep).toFixed(3) + '" title="这班不对，删掉">删</button>';
       const exp = x.d.express ? '<span class="pidExp">快车</span>' : '';
       return '<div class="pidRow' + (k === 0 ? ' first' : '') + '">' +
-        '<div class="pidItem"><div class="pidLine"><span class="pidK">' + labelCn + '：</span><span class="pidV">' + val + '</span>' + drop + '</div><div class="pidEn">' + labelEn + ' : ' + valEn + '</div></div>' +
+        '<div class="pidItem"><div class="pidLine"><span class="pidK">' + labelCn + '：</span><span class="pidV">' + val + '</span></div><div class="pidEn">' + labelEn + ' : ' + valEn + '</div></div>' +
         '<div class="pidItem"><div class="pidLine"><span class="pidK">下一站：</span><span class="pidV">' + nextCn + '</span></div><div class="pidEn">Next station : ' + nextEn + '</div></div>' +
         '<div class="pidItem"><div class="pidLine"><span class="pidK">开往：</span><span class="pidV">' + x.d.to + '</span>' + exp + '</div><div class="pidEn">Towards : ' + toEn + '</div></div>' +
+        drop +
       '</div>';
     }).join('');
-    return '<section class="pidPanel">' + header(dir) + rows + '</section>';
+    return '<section class="pidPanel">' + dirHead(dir) + rows + '</section>';
   };
-  el.innerHTML = '<div class="fcWrap">' + line.dirs.map(renderDir).join('') + '</div>';
+  el.innerHTML = '<div class="fcWrap pidBoard">' + header() + line.dirs.map(renderDir).join('') + '</div>';
 }
 
 /* ---------- 主循环 ---------- */
