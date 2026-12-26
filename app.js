@@ -2917,7 +2917,18 @@ function renderPanel(force) {
 
   const light = isLightHex(line.color);
   const ink = light ? '#1d2228' : '#fff';
-  const logoSrc = light ? 'logo.png' : 'logo-dark.png';
+  const logoSet = line.name === '广佛线'
+    ? { light: 'guangfo-logo.png', dark: 'guangfo-logo-dark.png', alt: '广佛地铁' }
+    : line.name.startsWith('佛山地铁')
+      ? { light: 'foshan-logo.png', dark: 'foshan-logo-dark.png', alt: '佛山地铁' }
+      : line.name === '海珠有轨'
+        ? { light: 'tram-gz-logo.png', dark: 'tram-gz-logo-dark.png', alt: '广州有轨电车' }
+        : line.name.startsWith('黄埔有轨')
+          ? { light: 'huangpu-tram-logo.png', dark: 'huangpu-tram-logo-dark.png', alt: '黄埔有轨电车' }
+          : line.name.startsWith('南海有轨')
+            ? { light: 'nanhai-tram-logo.png', dark: 'nanhai-tram-logo-dark.png', alt: '南海铁投' }
+            : { light: 'logo.png', dark: 'logo-dark.png', alt: '广州地铁' };
+  const logoSrc = light ? logoSet.light : logoSet.dark;
   const dateText = fmtDateCN(now);
   const clockText = fmtClock(now).slice(0, 5);
   const w = state.weather || {};
@@ -2931,7 +2942,7 @@ function renderPanel(force) {
     '<div class="pidStation"><b>' + st.name + '</b><em>' + stationEn(st) + '</em></div>' +
     '<div class="pidDateTime"><span>' + dateText + '</span><b>' + clockText + '</b></div>' +
     '<div class="pidWeather"><b>' + tempText + '</b><span>' + humText + '</span><span>' + windText + '</span></div>' +
-    '<img class="pidLogo" src="' + logoSrc + '" alt="广州地铁">' +
+    (logoSrc ? '<img class="pidLogo" src="' + logoSrc + '" alt="' + logoSet.alt + '">' : '<span class="pidLogo pidLogoText">南海有轨</span>') +
   '</div>';
   const dirHead = (dir) => '<div class="pidDirHead" style="--c:' + line.color + '"><span>往 ' + dir.to + '</span></div>';
 
