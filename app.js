@@ -189,9 +189,10 @@ function renderAuthModal(forceProfile) {
   }
   const cfg = state.authConfig || {};
   const providers = cfg.providers || {};
-  const g = $('#authGoogle'), x = $('#authX');
+  const g = $('#authGoogle'), x = $('#authX'), q = $('#authQq');
   if (g) g.disabled = !providers.google;
   if (x) x.disabled = !providers.x;
+  if (q) q.disabled = !providers.qq;
   const emailOk = providers.email === true;
   const em = $('#authEmail'), send = $('#authSendCode'), code = $('#authCode'), verify = $('#authVerify');
   if (em) em.disabled = !emailOk;
@@ -206,6 +207,7 @@ function renderAuthModal(forceProfile) {
     else {
       const missing = [];
       if (!providers.google) missing.push('Google');
+      if (!providers.qq) missing.push('QQ');
       if (!providers.x) missing.push('X');
       if (!emailOk) missing.push('邮箱');
       pNote.textContent = missing.length ? '未配置：' + missing.join(' / ') + '（需要在 Cloudflare 环境变量里设置）' : '';
@@ -352,7 +354,7 @@ function escLog(value) {
 function safeLogAvatar(url) {
   const s = String(url || '');
   if (/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/i.test(s) && s.length <= 76000) return s;
-  if (/^https:\/\/(?:lh3\.googleusercontent\.com|pbs\.twimg\.com)\//i.test(s)) return s;
+  if (/^https:\/\/(?:lh3\.googleusercontent\.com|pbs\.twimg\.com|q\.qlogo\.cn|thirdqq\.qlogo\.cn)\//i.test(s)) return s;
   return 'logo-full.png';
 }
 function formatLogTime(ms) {
@@ -3280,6 +3282,8 @@ function bindUI() {
   if (authClose) authClose.addEventListener('click', () => hideModal('#authModal'));
   const authModal = $('#authModal');
   if (authModal) authModal.addEventListener('click', (e) => { if (e.target.id === 'authModal') hideModal('#authModal'); });
+  const authQq = $('#authQq');
+  if (authQq) authQq.addEventListener('click', () => authOpenProvider('qq'));
   const authGoogle = $('#authGoogle');
   if (authGoogle) authGoogle.addEventListener('click', () => authOpenProvider('google'));
   const authX = $('#authX');

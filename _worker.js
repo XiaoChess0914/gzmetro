@@ -92,7 +92,7 @@ function validAvatarDataUrl(value) {
 }
 
 
-/* ---------- 登录（Google / X / 邮箱验证码）与人机验证 Turnstile ---------- */
+/* ---------- 登录（Google / QQ / X / 邮箱验证码）与人机验证 Turnstile ---------- */
 const SESSION_COOKIE = 'gzmetro_session';
 const OAUTH_COOKIE = 'gzmetro_oauth';
 const SESSION_TTL = 30 * 24 * 3600 * 1000;
@@ -147,6 +147,7 @@ function oauthBase(request, env) {
 function oauthConfig(env) {
   return {
     google: { id: String(env.GOOGLE_CLIENT_ID || ''), secret: String(env.GOOGLE_CLIENT_SECRET || '') },
+    qq: { id: String(env.QQ_APP_ID || ''), secret: String(env.QQ_APP_KEY || env.QQ_APP_SECRET || '') },
     x: { id: String(env.X_CLIENT_ID || ''), secret: String(env.X_CLIENT_SECRET || '') },
   };
 }
@@ -176,6 +177,7 @@ async function authConfigResponse(env) {
     turnstile: !!(env.TURNSTILE_SITE_KEY && env.TURNSTILE_SECRET),
     providers: {
       google: !!(cfg.google.id && cfg.google.secret),
+      qq: !!(cfg.qq.id && cfg.qq.secret),
       x: !!(cfg.x.id && cfg.x.secret),
       email: emailLoginEnabled(env),
     },
@@ -199,7 +201,7 @@ function authErrorRedirect(next, message) {
 }
 async function startOAuth(request, env, provider) {
   if (!env.DB) return json({ ok: false, error: 'D1 未绑定' }, 503, env);
-  if (!['google', 'x'].includes(provider)) return json({ ok: false, error: '不支持的登录方式' }, 404, env);
+  if (!['google', 'qq', 'x'].includes(provider)) return json({ ok: false, error: '不支持的登录方式' }, 404, env);
   const cfg = oauthConfig(env)[provider];
   if (!cfg || !cfg.id || !cfg.secret) return json({ ok: false, error: '该登录方式尚未配置' }, 503, env);
   const u = new URL(request.url);
@@ -234,6 +236,13 @@ async function startOAuth(request, env, provider) {
     url.searchParams.set('state', state);
     url.searchParams.set('code_challenge', challenge);
     url.searchParams.set('code_challenge_method', 'S256');
+  } else if (provider === 'qq') {
+    url = new URL('https://graph.qq.com/oauth2.0/authorize');
+    url.searchParams.set('response_type', 'code');
+    url.searchParams.set('client_id', cfg.id);
+    url.searchParams.set('redirect_uri', redirectUri);
+    url.searchParams.set('scope', 'get_user_info');
+    url.searchParams.set('state', state);
   } else {
     return json({ ok: false, error: '不支持的登录方式' }, 404, env);
   }
@@ -273,6 +282,49 @@ async function exchangeX(code, redirectUri, cfg, codeVerifier) {
   const p = await infoRes.json();
   if (!infoRes.ok || !p.data || !p.data.id) throw new Error('X 获取用户信息失败');
   return { provider: 'x', pid: String(p.data.id), name: p.data.name || p.data.username || 'X 用户', avatar: p.data.profile_image_url || '', email: p.data.confirmed_email || '' };
+}
+async function exchangeQq(code, redirectUri, cfg) {
+  const tokenQuery = new URLSearchParams({
+    grant_type: 'authorization_code', client_id: cfg.id, client_secret: cfg.secret,
+    code, redirect_uri: redirectUri, fmt: 'json',
+  });
+  const tokenRes = await fetchWithTimeout('https://graph.qq.com/oauth2.0/token?' + tokenQuery.toString(), {
+    headers: { Accept: 'application/json' },
+  }, 10000);
+  const tokenText = await tokenRes.text();
+  let tokenData = null;
+  try { tokenData = JSON.parse(tokenText); } catch {}
+  if (!tokenRes.ok || !tokenData || !tokenData.access_token) {
+    throw new Error('QQ 换取 token 失败' + (tokenData && tokenData.error_description ? '：' + tokenData.error_description : ''));
+  }
+  const meQuery = new URLSearchParams({ access_token: tokenData.access_token, fmt: 'json' });
+  const meRes = await fetchWithTimeout('https://graph.qq.com/oauth2.0/me?' + meQuery.toString(), {
+    headers: { Accept: 'application/json' },
+  }, 10000);
+  const meText = await meRes.text();
+  let meData = null;
+  try { meData = JSON.parse(meText); } catch {
+    const m = meText.match(/callback\s*\(\s*(\{[\s\S]*\})\s*\)\s*;?\s*$/);
+    if (m) { try { meData = JSON.parse(m[1]); } catch {} }
+  }
+  if (!meRes.ok || !meData || !meData.openid) throw new Error('QQ 获取用户标识失败');
+  const userQuery = new URLSearchParams({
+    access_token: tokenData.access_token, oauth_consumer_key: cfg.id, openid: meData.openid, fmt: 'json',
+  });
+  const userRes = await fetchWithTimeout('https://graph.qq.com/user/get_user_info?' + userQuery.toString(), {
+    headers: { Accept: 'application/json' },
+  }, 10000);
+  const userText = await userRes.text();
+  let userData = null;
+  try { userData = JSON.parse(userText); } catch {}
+  if (!userRes.ok || !userData || Number(userData.ret) !== 0) {
+    throw new Error('QQ 获取用户信息失败' + (userData && userData.msg ? '：' + userData.msg : ''));
+  }
+  const avatar = userData.figureurl_qq_2 || userData.figureurl_qq_1 || userData.figureurl_2 || userData.figureurl_1 || '';
+  return {
+    provider: 'qq', pid: String(meData.openid), name: userData.nickname || 'QQ 用户',
+    avatar, email: '',
+  };
 }
 async function upsertUser(env, profile, now) {
   const provider = String(profile.provider || '');
@@ -327,7 +379,7 @@ async function createSession(env, userId, request, now) {
 }
 async function oauthCallback(request, env, provider) {
   if (!env.DB) return json({ ok: false, error: 'D1 未绑定' }, 503, env);
-  if (!['google', 'x'].includes(provider)) return json({ ok: false, error: '不支持的登录方式' }, 404, env);
+  if (!['google', 'qq', 'x'].includes(provider)) return json({ ok: false, error: '不支持的登录方式' }, 404, env);
   const u = new URL(request.url);
   const code = String(u.searchParams.get('code') || '');
   const state = String(u.searchParams.get('state') || '');
@@ -344,7 +396,8 @@ async function oauthCallback(request, env, provider) {
   let profile;
   try {
     if (provider === 'google') profile = await exchangeGoogle(code, st.redirect_uri, cfg);
-    else profile = await exchangeX(code, st.redirect_uri, cfg, st.code_verifier);
+    else if (provider === 'x') profile = await exchangeX(code, st.redirect_uri, cfg, st.code_verifier);
+    else profile = await exchangeQq(code, st.redirect_uri, cfg);
   } catch (e) {
     return authErrorRedirect(st.next_path, String(e && e.message || e));
   }
@@ -715,7 +768,7 @@ async function postReports(request, env) {
     String(request.headers.get('X-Forwarded-For') || '').split(',')[0].trim() || 'local';
   const user = await getSessionUser(request, env);
   if (!user) {
-    return json({ ok: false, code: 'AUTH_REQUIRED', error: '请先使用 Google / X / 邮箱登录后再提交校正或删班' }, 401, env);
+    return json({ ok: false, code: 'AUTH_REQUIRED', error: '请先使用 Google / QQ / X / 邮箱登录后再提交校正或删班' }, 401, env);
   }
   const tv = await verifyTurnstile(env, body.turnstileToken, ip);
   if (!tv.ok) return json({ ok: false, code: 'TURNSTILE_FAILED', error: tv.error }, tv.status, env);
@@ -1666,14 +1719,14 @@ async function handleApi(request, env) {
     if (request.method !== 'POST') return json({ ok: false, error: '方法不支持' }, 405, env);
     return emailVerify(request, env);
   }
-  if (p === '/api/auth/google' || p === '/api/auth/x') {
+  if (p === '/api/auth/google' || p === '/api/auth/qq' || p === '/api/auth/x') {
     if (request.method !== 'GET') return json({ ok: false, error: '方法不支持' }, 405, env);
     return startOAuth(request, env, p.slice('/api/auth/'.length));
   }
   if (p.startsWith('/api/auth/callback/')) {
     if (request.method !== 'GET') return json({ ok: false, error: '方法不支持' }, 405, env);
     const provider = p.slice('/api/auth/callback/'.length);
-    if (!['google', 'x'].includes(provider)) return json({ ok: false, error: '不支持的登录方式' }, 404, env);
+    if (!['google', 'qq', 'x'].includes(provider)) return json({ ok: false, error: '不支持的登录方式' }, 404, env);
     return oauthCallback(request, env, provider);
   }
   if (p === '/api/health') {
