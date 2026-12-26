@@ -19,6 +19,7 @@ function localEnv() {
     },
     NOTICE_LIST_TIMEOUT_MS: process.env.NOTICE_LIST_TIMEOUT_MS || '20000',
     NOTICE_DETAIL_TIMEOUT_MS: process.env.NOTICE_DETAIL_TIMEOUT_MS || '15000',
+    DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY || '',
   };
 }
 
