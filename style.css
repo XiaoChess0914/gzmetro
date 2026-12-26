@@ -302,6 +302,25 @@ body.locked{overflow:hidden}
 .modalActions{display:flex;gap:8px;justify-content:flex-end;margin-top:12px;flex-wrap:wrap}
 .primaryBtn{background:var(--accent);color:#fff;border:1px solid var(--accent);border-radius:3px;padding:7px 14px;font-weight:700}
 .primaryBtn:hover{filter:brightness(1.08)}
+/* 登录 / Turnstile */
+.authBtn{max-width:96px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.authBtn[hidden]{display:none}
+.authCard{width:min(440px,100%)}
+.authProviders{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
+.authProvider{flex:1 1 140px;background:var(--panel);border:1px solid var(--line-strong);border-radius:3px;padding:8px 10px;font-size:12px;color:var(--txt);cursor:pointer}
+.authProvider:hover{border-color:var(--accent);color:var(--accent)}
+.authProvider:disabled{opacity:.45;cursor:not-allowed}
+.authEmail{margin-top:10px;border-top:1px solid var(--line);padding-top:8px}
+.authEmail h2{margin:0 0 4px;font-size:13px}
+.authActions{justify-content:flex-start;margin-top:6px}
+.authWho{font-size:12px}
+.authNote{font-size:11px;line-height:1.6;color:var(--dim2);min-height:18px;margin:8px 0 0;white-space:pre-wrap}
+.turnstileBox{min-height:0;margin-top:6px;display:flex;justify-content:flex-start}
+.turnstileBox[hidden]{display:none}
+.calibLoginHint{display:flex;align-items:center;gap:4px;flex-wrap:wrap;font-size:9px;line-height:1.5;color:var(--express);margin:0 0 6px}
+.calibLoginHint[hidden]{display:none}
+.linkBtn{background:none;border:0;color:var(--accent);padding:0;font:inherit;text-decoration:underline;cursor:pointer}
+.calibLoginHint .linkBtn[hidden]{display:none}
 .netModal{padding:10px}
 .netCard{width:min(1200px,100%);height:min(94dvh,100%);display:flex;flex-direction:column;background:var(--panel);border:1px solid var(--line-strong);border-radius:4px;overflow:hidden}
 .netHead{flex:0 0 auto;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;border-bottom:1px solid var(--line)}
@@ -327,6 +346,8 @@ body.locked{overflow:hidden}
   #clock{font-size:17px}
   .ghostBtn.round{width:29px;height:29px}
   #themeBtn{min-width:40px;padding:5px 6px;font-size:10px}
+  #authBtn{max-width:64px;padding:5px 6px;font-size:10px}
+  .authProvider{font-size:11.5px;padding:7px 8px}
   .notice{padding:5px 13px;font-size:10px}
   .serviceAlert{margin:0 8px 6px;padding:5px 8px}
   .saRow{font-size:10px;gap:5px}

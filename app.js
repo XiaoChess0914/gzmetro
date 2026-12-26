@@ -22,6 +22,18 @@ const OFFICIAL_STATUS_URL = 'https://apppax.gzmtr.cn/app/message/getPrmMessageLi
 const STATUS_LABELS = { 1: '运营调整', 2: '延误', 3: '中断', 4: '出入口限制' };
 const STATUS_LINE_ALIASES = { '3N': '三北线', '30': '三北线', '14Z': '十四号线(知识城)', '32': '十四号线(知识城)' };
 function syncEnabled() { return !!(SYNC && SYNC.enabled); }
+function authOnMain() { return !!(SYNC && SYNC.enabled && SYNC.sameOrigin === true); }
+function backupReadOnly() { return !!(SYNC && SYNC.enabled && SYNC.sameOrigin === false); }
+function authRequired() { return authOnMain(); }
+function isLoggedIn() { return !!(state.user && state.user.id); }
+function writeGate(action) {
+  if (!syncEnabled()) return '';
+  if (backupReadOnly()) return 'GitHub Pages 备用站只读，请到主站登录后使用' + action;
+  if (authRequired() && !state.authReady) return '登录服务加载中，请稍后重试';
+  if (authRequired() && !isLoggedIn()) return '请先登录后再' + action;
+  return '';
+}
+function canWriteNow() { return !writeGate('校正'); }
 function todayKeyShanghai(d = new Date()) {
   try {
     const parts = new Intl.DateTimeFormat('en-GB', {
@@ -64,10 +76,217 @@ const state = {
   tip: null,
   lastPanelSec: -1,
   theme: 'system',
+  authConfig: null,
+  user: null,
+  authReady: false,
+  authError: '',
+  turnstileSiteKey: '',
+  turnstileWrite: null,
+  turnstileLogin: null,
+  turnstileTokens: { write: '', login: '' },
 };
 
 const depCache = new Map();
 const colorByName = new Map();
+
+/* ---------- 登录认证 / Turnstile ---------- */
+function loadTurnstileScript() {
+  if (typeof window === 'undefined') return Promise.resolve(false);
+  if (window.turnstile) return Promise.resolve(true);
+  if (loadTurnstileScript._p) return loadTurnstileScript._p;
+  loadTurnstileScript._p = new Promise((resolve) => {
+    try {
+      const s = document.createElement('script');
+      s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+      s.async = true; s.defer = true;
+      s.onload = () => resolve(true);
+      s.onerror = () => { loadTurnstileScript._p = null; resolve(false); };
+      (document.head || document.documentElement).appendChild(s);
+    } catch (e) { resolve(false); }
+  });
+  return loadTurnstileScript._p;
+}
+function turnstileEl(kind) {
+  return $('#' + (kind === 'login' ? 'authTurnstile' : 'calibTurnstile'));
+}
+function mountTurnstileWidget(kind) {
+  if (typeof window === 'undefined' || !window.turnstile || !state.turnstileSiteKey) return;
+  const key = kind === 'login' ? 'turnstileLogin' : 'turnstileWrite';
+  if (state[key] != null) return;
+  const el = turnstileEl(kind);
+  if (!el) return;
+  el.hidden = false;
+  try {
+    const id = window.turnstile.render(el, {
+      sitekey: state.turnstileSiteKey,
+      theme: 'auto',
+      size: kind === 'login' ? 'normal' : 'compact',
+      callback: (token) => { state.turnstileTokens[kind] = token || ''; },
+      'expired-callback': () => { state.turnstileTokens[kind] = ''; },
+      'error-callback': () => { state.turnstileTokens[kind] = ''; },
+    });
+    state[key] = id;
+  } catch (e) {}
+}
+function resetTurnstile(kind) {
+  state.turnstileTokens[kind] = '';
+  const key = kind === 'login' ? 'turnstileLogin' : 'turnstileWrite';
+  if (typeof window !== 'undefined' && window.turnstile && state[key] != null) {
+    try { window.turnstile.reset(state[key]); } catch (e) {}
+  }
+}
+function currentTurnstileToken(kind) {
+  return state.turnstileTokens[kind] || '';
+}
+function turnstileRequiredForWrite() {
+  return !!(authRequired() && state.authConfig && state.authConfig.turnstile);
+}
+function showCalibMessage(msg) {
+  const note = $('#calibNote');
+  if (note) note.textContent = msg;
+}
+function renderAuthModal() {
+  const user = state.user;
+  const logged = $('#authLogged');
+  const box = $('#authLoginBox');
+  if (logged) logged.hidden = !user;
+  if (box) box.hidden = !!user;
+  const nameEl = $('#authUserName');
+  if (nameEl) nameEl.textContent = user ? (user.name || '已登录') : '--';
+  const cfg = state.authConfig || {};
+  const providers = cfg.providers || {};
+  const g = $('#authGoogle'), x = $('#authX');
+  if (g) g.disabled = !providers.google;
+  if (x) x.disabled = !providers.x;
+  const emailOk = providers.email === true;
+  const em = $('#authEmail'), send = $('#authSendCode'), code = $('#authCode'), verify = $('#authVerify');
+  if (em) em.disabled = !emailOk;
+  if (send) send.disabled = !emailOk;
+  if (code) code.disabled = !emailOk;
+  if (verify) verify.disabled = !emailOk;
+  const pNote = $('#authProviderNote');
+  if (pNote) {
+    if (!state.authReady) pNote.textContent = '登录配置加载中…';
+    else {
+      const missing = [];
+      if (!providers.google) missing.push('Google');
+      if (!providers.x) missing.push('X');
+      if (!emailOk) missing.push('邮箱');
+      pNote.textContent = missing.length ? '未配置：' + missing.join(' / ') + '（需要在 Cloudflare 环境变量里设置）' : '';
+    }
+  }
+  const tv = $('#authTurnstile');
+  if (tv) {
+    tv.hidden = !(state.turnstileSiteKey && state.authConfig && state.authConfig.turnstile);
+  }
+  const note = $('#authNote');
+  if (note && state.authError) note.textContent = state.authError;
+}
+function refreshAuthUI() {
+  const btn = $('#authBtn');
+  if (btn) {
+    btn.hidden = !authOnMain();
+    if (authOnMain()) {
+      const u = state.user;
+      btn.textContent = u ? (u.name || '已登录') : '登录';
+      btn.title = u ? '已登录，点击查看账号' : '登录后可使用校正和删班';
+    }
+  }
+  renderAuthModal();
+}
+async function initAuth() {
+  if (!authOnMain()) { refreshAuthUI(); return; }
+  try {
+    const cfg = await SYNC.authConfig();
+    state.authConfig = cfg || {};
+    state.turnstileSiteKey = state.authConfig.turnstileSiteKey || '';
+    const me = await SYNC.me();
+    state.user = (me && me.user) || null;
+    state.authReady = true;
+    state.authError = '';
+    const err = new URLSearchParams(location.search || '').get('auth_error');
+    if (err) state.authError = err;
+  } catch (e) {
+    state.authReady = true;
+    state.authError = (e && e.message) || '登录服务加载失败';
+  }
+  refreshAuthUI();
+  if (state.turnstileSiteKey) {
+    loadTurnstileScript().then((ok) => {
+      if (!ok) { state.authError = state.authError || '人机验证加载失败'; renderAuthModal(); renderCalib(); return; }
+      mountTurnstileWidget('write');
+      renderAuthModal();
+      renderCalib();
+    });
+  }
+  if (state.line) refreshRemote();
+  renderCalib();
+}
+function openAuthModal() {
+  renderAuthModal();
+  showModal('#authModal');
+  if (state.turnstileSiteKey) loadTurnstileScript().then((ok) => { if (ok) mountTurnstileWidget('login'); });
+}
+function authOpenProvider(provider) {
+  if (!SYNC || typeof SYNC.loginUrl !== 'function') { setAuthNote('登录服务未加载'); return; }
+  const url = SYNC.loginUrl(provider);
+  if (url) location.href = url;
+}
+function setAuthNote(msg) {
+  const note = $('#authNote');
+  if (note) note.textContent = msg;
+}
+async function authSendEmailCode() {
+  const emailEl = $('#authEmail');
+  const email = String((emailEl && emailEl.value) || '').trim();
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { setAuthNote('请输入有效邮箱地址'); return; }
+  if (!SYNC || typeof SYNC.emailStart !== 'function') { setAuthNote('邮箱登录服务未加载'); return; }
+  if (state.turnstileSiteKey && !currentTurnstileToken('login')) { setAuthNote('请先完成上方人机验证'); return; }
+  const btn = $('#authSendCode');
+  if (btn) btn.disabled = true;
+  try {
+    await SYNC.emailStart(email, currentTurnstileToken('login'));
+    setAuthNote('验证码已发送到 ' + email + '，10 分钟内有效。');
+    resetTurnstile('login');
+  } catch (e) {
+    setAuthNote('发送失败：' + ((e && e.message) || e));
+    resetTurnstile('login');
+  } finally {
+    if (btn) btn.disabled = false;
+    renderAuthModal();
+  }
+}
+async function authVerifyEmailCode() {
+  const email = String(($('#authEmail') && $('#authEmail').value) || '').trim();
+  const code = String(($('#authCode') && $('#authCode').value) || '').trim();
+  if (!email || !/^\d{6}$/.test(code)) { setAuthNote('请输入邮箱和 6 位验证码'); return; }
+  if (!SYNC || typeof SYNC.emailVerify !== 'function') { setAuthNote('邮箱登录服务未加载'); return; }
+  const btn = $('#authVerify');
+  if (btn) btn.disabled = true;
+  try {
+    const r = await SYNC.emailVerify(email, code);
+    state.user = (r && r.user) || null;
+    state.authError = '';
+    refreshAuthUI();
+    renderAuthModal();
+    hideModal('#authModal');
+    if (state.line) refreshRemote();
+    renderCalib();
+  } catch (e) {
+    setAuthNote('登录失败：' + ((e && e.message) || e));
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+async function authLogout() {
+  try { if (SYNC && SYNC.logout) await SYNC.logout(); } catch (e) {}
+  state.user = null;
+  state.authError = '';
+  refreshAuthUI();
+  renderAuthModal();
+  if (state.line) refreshRemote();
+  renderCalib();
+}
 
 /* ---------- 小工具 ---------- */
 function fmtHM(min) {
@@ -308,11 +527,80 @@ function dropTrip(dir, item) {
   const line = state.line;
   const st = line && line.stations[state.station];
   if (!line || !dir || !item || !st) return { ok: false, error: '没有可删除的班次' };
-  const tripDir = item.d || dir;
-  const tripNo = (tripDir && tripDir.tripNo) ? String(tripDir.tripNo) : '';
+  const gate = writeGate('删班');
+  if (gate) return { ok: false, error: gate, needAuth: authRequired() };
+  const tripDir = (item.d && (item.d.baseTo || item.d.to)) ? item.d : dir;
+  const tripNo = (item.d && item.d.tripNo) ? String(item.d.tripNo) : ((tripDir && tripDir.tripNo) ? String(tripDir.tripNo) : '');
   const baseDep = Math.round((Number(item.dep) - dirShift(tripDir)) * 1000) / 1000;
-  const rec = ensureDrops();
   const key = dirKey(tripDir);
+
+  if (authRequired()) {
+    const needT = turnstileRequiredForWrite();
+    const token = needT ? currentTurnstileToken('write') : '';
+    if (needT && !token) {
+      resetTurnstile('write');
+      return { ok: false, error: '请先完成下方人机验证（Turnstile）' };
+    }
+    state.remoteSeq = (state.remoteSeq || 0) + 1;
+    return (async () => {
+      try {
+        const r = await SYNC.post({
+          lineId: String(line.id),
+          dirTo: key,
+          stationName: st.name,
+          serviceDate: todayKeyShanghai(),
+          stationIdx: state.station,
+          drop: true,
+          tripNo: tripNo || ('@' + baseDep.toFixed(3)),
+          dep: baseDep,
+          turnstileToken: token,
+        });
+        if (!state.line || String(state.line.id) !== String(line.id)) {
+          return { ok: true, shared: true, dir: tripDir.to, tripNo, dep: baseDep };
+        }
+        updateRemoteDrops(tripDir, r);
+        depCache.clear();
+        state.lastPanelSec = -1;
+        updateTrains(nowSim());
+        renderPanel(true);
+        return { ok: true, dir: tripDir.to, tripNo, dep: baseDep, shared: true };
+      } catch (e) {
+        const msg = (e && e.message) || '共享删班失败';
+        const status = Number(e && e.status) || 0;
+        const code = (e && e.code) || '';
+        if (status === 401 || code === 'AUTH_REQUIRED') {
+          state.user = null;
+          refreshAuthUI();
+        }
+        if (status === 401 || status === 403 || code === 'AUTH_REQUIRED' || code === 'TURNSTILE_FAILED') {
+          state.remoteError = msg;
+          renderCalib();
+          return { ok: false, error: msg, needAuth: status === 401 || code === 'AUTH_REQUIRED' };
+        }
+        state.remoteError = msg;
+        if (!status) {
+          const rec = ensureDrops();
+          const arr = rec.dirs[key] || (rec.dirs[key] = []);
+          if (!arr.some((d) => sameDrop(d, tripNo, baseDep))) {
+            arr.push({ tripNo, dep: baseDep, at: Date.now(), station: st.name });
+          }
+          saveDrops();
+          depCache.clear();
+          state.lastPanelSec = -1;
+          updateTrains(nowSim());
+          renderPanel(true);
+          renderCalib();
+          return { ok: true, dir: tripDir.to, tripNo, dep: baseDep, shared: false, warning: '共享删班失败（' + msg + '），已先按本机删班' };
+        }
+        renderCalib();
+        return { ok: false, error: msg };
+      } finally {
+        if (needT) resetTurnstile('write');
+      }
+    })();
+  }
+
+  const rec = ensureDrops();
   const arr = rec.dirs[key] || (rec.dirs[key] = []);
   if (!arr.some((d) => sameDrop(d, tripNo, baseDep))) {
     arr.push({ tripNo, dep: baseDep, at: Date.now(), station: st.name });
@@ -608,6 +896,12 @@ async function submitSharedCalibration(p) {
   if (!next) return { ok: false, error: '找不到选中列车对应的基准班次' };
   const baseEta = Math.round((next.at - p.nowMin) * 10) / 10;
   const key = dirKey(p.targetDir);
+  const needT = turnstileRequiredForWrite();
+  const token = needT ? currentTurnstileToken('write') : '';
+  if (needT && !token) {
+    resetTurnstile('write');
+    return { ok: false, error: '请先完成下方人机验证（Turnstile）' };
+  }
   try {
     const r = await SYNC.post({
       lineId: String(p.line.id),
@@ -617,6 +911,7 @@ async function submitSharedCalibration(p) {
       stationIdx: p.stationIdx,
       baseEta: Math.min(180, baseEta),
       actualMin: p.actual,
+      turnstileToken: token,
     });
     const count = Number(r && r.count) || 0;
     const shift = Number(r && r.shift);
@@ -639,19 +934,42 @@ async function submitSharedCalibration(p) {
     };
   } catch (e) {
     const msg = (e && e.message) ? e.message : '共享服务异常';
+    const status = Number(e && e.status) || 0;
+    const code = (e && e.code) || '';
+    if (status === 401 || code === 'AUTH_REQUIRED') {
+      state.user = null;
+      refreshAuthUI();
+    }
+    if (status === 401 || status === 403 || code === 'AUTH_REQUIRED' || code === 'TURNSTILE_FAILED') {
+      state.remoteError = msg;
+      renderCalib();
+      return { ok: false, error: msg, needAuth: status === 401 || code === 'AUTH_REQUIRED' };
+    }
     state.remoteError = msg;
     if (remoteFor(p.targetDir)) {
       renderCalib();
       return { ok: false, error: '共享提交失败：' + msg + '（当前仍用已有共享校正）' };
     }
-    const local = commitLocalCalibration(p);
-    if (local.ok) local.warning = '共享提交失败（' + msg + '），已先按本机校正';
-    else local.error = '共享提交失败：' + msg + '；' + local.error;
-    return local;
+    if (!status) {
+      if (authRequired() && !isLoggedIn()) {
+        renderCalib();
+        return { ok: false, error: msg, needAuth: true };
+      }
+      const local = commitLocalCalibration(p);
+      if (local.ok) local.warning = '共享提交失败（' + msg + '），已先按本机校正';
+      else local.error = '共享提交失败：' + msg + '；' + local.error;
+      return local;
+    }
+    renderCalib();
+    return { ok: false, error: '共享提交失败：' + msg };
+  } finally {
+    if (needT) resetTurnstile('write');
   }
 }
 
 function applyCalibration(dirIndex, actualMin, stationIdx = state.station, isExpress = false, pickIndex = 0) {
+  const gate = writeGate('校正');
+  if (gate) return { ok: false, error: gate, needAuth: authRequired() || backupReadOnly() };
   const p = calibrationInput(dirIndex, actualMin, stationIdx, isExpress, pickIndex);
   if (!p.ok) return p;
   if (syncEnabled()) return submitSharedCalibration(p);
@@ -1047,7 +1365,7 @@ function renderCalibTrains() {
   sel.innerHTML = list.length
     ? list.map((x, i) => '<option value="' + i + '">' + calibTrainLabel(x, i) + '</option>').join('')
     : '<option value="0">接下来没有可校正列车</option>';
-  sel.disabled = !list.length;
+  sel.disabled = !list.length || !!writeGate('校正');
   if (list.length) sel.value = String(Math.min(prev, list.length - 1));
   return list;
 }
@@ -1060,6 +1378,29 @@ function renderCalib() {
   const prev = sel.value;
   sel.innerHTML = line.dirs.map((d, i) => '<option value="' + i + '">往 ' + d.to + '</option>').join('');
   if (prev !== '' && Number(prev) < line.dirs.length) sel.value = prev;
+
+  const gate = writeGate('校正');
+  const allowed = !gate;
+  const dirEl = $('#calibDir'), etaEl = $('#calibEta'), applyEl = $('#calibApply'), expEl = $('#calibExpress');
+  if (dirEl) dirEl.disabled = !allowed;
+  if (etaEl) etaEl.disabled = !allowed;
+  if (applyEl) applyEl.disabled = !allowed;
+  if (expEl) expEl.disabled = !allowed;
+  document.querySelectorAll('.calibQuick button').forEach((b) => { b.disabled = !allowed; });
+  const hint = $('#calibLoginHint');
+  if (hint) {
+    hint.hidden = !gate;
+    const ltxt = $('#calibLoginText');
+    if (ltxt) ltxt.textContent = gate || '登录后可以校正和删班';
+    const lbtn = $('#calibLoginBtn');
+    if (lbtn) lbtn.hidden = backupReadOnly() || !gate;
+  }
+  const tv = $('#calibTurnstile');
+  if (tv) {
+    const showTv = !!(authRequired() && isLoggedIn() && state.turnstileSiteKey);
+    tv.hidden = !showTv;
+    if (showTv) mountTurnstileWidget('write');
+  }
 
   const variants = [];
   for (const d of line.dirs) {
@@ -1108,7 +1449,9 @@ function renderCalib() {
   renderCalibTrains();
   const note = $('#calibNote');
   if (note) {
-    if (remoteParts.length) {
+    if (gate) {
+      note.textContent = gate;
+    } else if (remoteParts.length) {
       note.textContent = remoteParts.join(' · ') + '（45 分钟内中位，自动同步）' +
         (localParts.length ? ' · 本机校正已被共享覆盖' : '');
     } else if (localParts.length) {
@@ -1120,12 +1463,19 @@ function renderCalib() {
     }
   }
   const mini = document.querySelector('.calibMini');
-  if (mini) mini.textContent = syncEnabled() ? (state.remoteError ? '共享连接失败 · 先用本机' : '共享 · 45 分钟') : '仅本机 · 今日';
+  if (mini) {
+    if (backupReadOnly()) mini.textContent = '备用站 · 只读';
+    else if (authRequired() && !isLoggedIn()) mini.textContent = '未登录';
+    else if (syncEnabled()) mini.textContent = state.remoteError ? '共享连接失败 · 先用本机' : '共享 · 45 分钟';
+    else mini.textContent = '仅本机 · 今日';
+  }
   const reset = $('#calibReset');
-  if (reset) reset.disabled = !localParts.length;
+  if (reset) reset.disabled = !localParts.length || !allowed;
 }
 
 async function calibrationFromUI() {
+  const gate = writeGate('校正');
+  if (gate) { showCalibMessage(gate); if (authRequired() && !isLoggedIn()) openAuthModal(); return; }
   const eta = $('#calibEta');
   if (!eta) return;
   const raw = String(eta.value || '').trim();
@@ -2224,7 +2574,8 @@ function renderPanel(force) {
       const toObj = stationObj(x.d.to);
       const toEn = stationEn(toObj);
       const tripNo = (x.d && x.d.tripNo) ? String(x.d.tripNo) : '';
-      const drop = '<button class="fcDrop pidDrop" type="button" data-dir="' + line.dirs.indexOf(dir) + '" data-trip="' + encodeURIComponent(tripNo) + '" data-dep="' + Number(x.dep).toFixed(3) + '" title="这班不对，删掉">删</button>';
+      const dropGate = writeGate('删班');
+      const drop = '<button class="fcDrop pidDrop" type="button" data-dir="' + line.dirs.indexOf(dir) + '" data-trip="' + encodeURIComponent(tripNo) + '" data-dep="' + Number(x.dep).toFixed(3) + '" title="' + (dropGate || '这班不对，删掉') + '"' + (dropGate ? ' disabled' : '') + '>删</button>';
       const exp = x.d.express ? '<span class="pidExp">快车</span>' : '';
       return '<div class="pidRow' + (k === 0 ? ' first' : '') + '">' +
         '<div class="pidItem"><div class="pidLine"><span class="pidK">' + labelCn + '：</span><span class="pidV">' + val + '</span></div><div class="pidEn">' + labelEn + ' : ' + valEn + '</div></div>' +
@@ -2347,7 +2698,7 @@ function hideModal(sel) {
   syncModalLock();
 }
 function hideAllModals() {
-  ['#about', '#speedModal', '#timeModal', '#netModal'].forEach((id) => {
+  ['#about', '#speedModal', '#timeModal', '#netModal', '#authModal'].forEach((id) => {
     const m = $(id);
     if (m) m.hidden = true;
   });
@@ -2508,6 +2859,28 @@ function bindUI() {
   $('#aboutBtn').addEventListener('click', () => showModal('#about'));
   $('#closeAbout').addEventListener('click', () => hideModal('#about'));
   $('#about').addEventListener('click', (e) => { if (e.target.id === 'about') hideModal('#about'); });
+  const authBtn = $('#authBtn');
+  if (authBtn) authBtn.addEventListener('click', openAuthModal);
+  const authClose = $('#authClose');
+  if (authClose) authClose.addEventListener('click', () => hideModal('#authModal'));
+  const authModal = $('#authModal');
+  if (authModal) authModal.addEventListener('click', (e) => { if (e.target.id === 'authModal') hideModal('#authModal'); });
+  const authGoogle = $('#authGoogle');
+  if (authGoogle) authGoogle.addEventListener('click', () => authOpenProvider('google'));
+  const authX = $('#authX');
+  if (authX) authX.addEventListener('click', () => authOpenProvider('x'));
+  const authSend = $('#authSendCode');
+  if (authSend) authSend.addEventListener('click', authSendEmailCode);
+  const authVerify = $('#authVerify');
+  if (authVerify) authVerify.addEventListener('click', authVerifyEmailCode);
+  const authLogoutBtn = $('#authLogout');
+  if (authLogoutBtn) authLogoutBtn.addEventListener('click', authLogout);
+  const calibLoginBtn = $('#calibLoginBtn');
+  if (calibLoginBtn) calibLoginBtn.addEventListener('click', openAuthModal);
+  const authEmail = $('#authEmail');
+  if (authEmail) authEmail.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); authSendEmailCode(); } });
+  const authCode = $('#authCode');
+  if (authCode) authCode.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); authVerifyEmailCode(); } });
   $('#stSelect').addEventListener('change', (e) => selectStation(Number(e.target.value)));
   $('#prevSt').addEventListener('click', () => selectStation((state.station - 1 + state.line.stations.length) % state.line.stations.length));
   $('#nextSt').addEventListener('click', () => selectStation((state.station + 1) % state.line.stations.length));
@@ -2521,12 +2894,22 @@ function bindUI() {
   const forecast = $('#forecastPanel');
   if (forecast) forecast.addEventListener('click', (e) => {
     const btn = e.target.closest ? e.target.closest('.fcDrop') : null;
-    if (!btn || !state.line) return;
+    if (!btn || !state.line || btn.disabled) return;
     const dir = state.line.dirs[Number(btn.dataset.dir)];
     if (!dir) return;
+    const gate = writeGate('删班');
+    if (gate) { showCalibMessage(gate); if (authRequired() && !isLoggedIn()) openAuthModal(); return; }
     if (!confirm('删掉这班推演？今天这条线会把它隐藏。')) return;
     const tripNo = decodeURIComponent(btn.dataset.trip || '');
-    dropTrip(dir, { d: { tripNo }, dep: Number(btn.dataset.dep) });
+    const res = dropTrip(dir, { d: { tripNo }, dep: Number(btn.dataset.dep) });
+    if (res && typeof res.then === 'function') {
+      res.then((x) => {
+        if (x && !x.ok) { showCalibMessage(x.error || '删班失败'); if (x.needAuth) openAuthModal(); }
+        else if (x && x.warning) showCalibMessage(x.warning);
+      });
+    } else if (res && !res.ok) {
+      showCalibMessage(res.error || '删班失败'); if (res.needAuth) openAuthModal();
+    }
   });
   const calibDir = $('#calibDir');
   if (calibDir) calibDir.addEventListener('change', renderCalibTrains);
@@ -2628,7 +3011,8 @@ async function main() {
     state.data.lines.find((l) => l.code === '1') || state.data.lines[0];
   selectLine(line, wantSt);
   state.day = dayTypeOf(nowSim());
-  globalThis.__gz = { state, selectLine, selectStation, renderMap, renderPanel, nowSim, tick, trainPos, dwellFor, depsFor, activeTrains, stationDwell, originDwellFor, dirShift, dirAnchor, remoteFor, refreshRemote, refreshStatus, renderStatus, normalizeStatus, activeStatus, statusLineInfo, statusWhen, normalizeNotices, activeNotices, noticeAt, stationEffect, lineEffect, noticeLabel, noticeWhen, refreshNotices, renderDataState, renderCalibTrains, calibrationInput, nextArrivalsAt, applyCalibration, clearCalibration, renderCalib, todayKeyShanghai, dwellWith, ensureExp, offsetsOf, dwellBase, lineBadgeHTML, applyTheme, cycleTheme, jumpToTime, resetToNow, currentTimeInput, setSpeed, showModal, hideModal, hideAllModals, openSpeedModal, openTimeModal, openNetModal, attachTimetable, ttUsable, dropTrip, isDroppedTrip, localDrops, remoteDrops, refreshWeather };
+  globalThis.__gz = { state, selectLine, selectStation, renderMap, renderPanel, nowSim, tick, trainPos, dwellFor, depsFor, activeTrains, stationDwell, originDwellFor, dirShift, dirAnchor, remoteFor, refreshRemote, refreshStatus, renderStatus, normalizeStatus, activeStatus, statusLineInfo, statusWhen, normalizeNotices, activeNotices, noticeAt, stationEffect, lineEffect, noticeLabel, noticeWhen, refreshNotices, renderDataState, renderCalibTrains, calibrationInput, nextArrivalsAt, applyCalibration, clearCalibration, renderCalib, todayKeyShanghai, dwellWith, ensureExp, offsetsOf, dwellBase, lineBadgeHTML, applyTheme, cycleTheme, jumpToTime, resetToNow, currentTimeInput, setSpeed, showModal, hideModal, hideAllModals, openSpeedModal, openTimeModal, openNetModal, attachTimetable, ttUsable, dropTrip, isDroppedTrip, localDrops, remoteDrops, refreshWeather, initAuth, refreshAuthUI, renderAuthModal, openAuthModal, authSendEmailCode, authVerifyEmailCode, authLogout, resetTurnstile, writeGate, authRequired, backupReadOnly, isLoggedIn, authOnMain, mountTurnstileWidget, currentTurnstileToken };
+  initAuth();
   tick(true);
   initStatus();
   initNotices();

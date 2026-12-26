@@ -1,5 +1,5 @@
-/* 广州地铁共享校正 API + 官方公告解析：Cloudflare Pages 高级模式 _worker.js
-   同域路径：/api/health、/api/reports、/api/status、/api/notices、/api/notices/import、/api/notices/refresh；其余请求交给静态资源。 */
+/* 广州地铁共享校正 API + 官方公告解析 + 登录认证：Cloudflare Pages 高级模式 _worker.js
+   同域路径：/api/health、/api/reports、/api/status、/api/notices、/api/notices/import、/api/notices/refresh、/api/auth/*；其余请求交给静态资源。 */
 const W = 45 * 60 * 1000;
 const RATE_WINDOW = 60 * 1000;
 const RATE_MAX = 3;
@@ -11,9 +11,9 @@ const cors = (env) => ({
   'Access-Control-Max-Age': '86400',
   'Cache-Control': 'no-store',
 });
-const json = (data, status, env) => new Response(JSON.stringify(data), {
+const json = (data, status, env, extra) => new Response(JSON.stringify(data), {
   status: status || 200,
-  headers: Object.assign({ 'Content-Type': 'application/json; charset=utf-8' }, cors(env)),
+  headers: Object.assign({ 'Content-Type': 'application/json; charset=utf-8' }, cors(env), extra || {}),
 });
 async function fetchWithTimeout(url, options, ms) {
   const ctrl = new AbortController();
@@ -29,6 +29,381 @@ const hash = async (s) => {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
   return Array.from(new Uint8Array(buf)).slice(0, 12).map((x) => x.toString(16).padStart(2, '0')).join('');
 };
+
+/* ---------- 登录（Google / X / 邮箱验证码）与人机验证 Turnstile ---------- */
+const SESSION_COOKIE = 'gzmetro_session';
+const OAUTH_COOKIE = 'gzmetro_oauth';
+const SESSION_TTL = 30 * 24 * 3600 * 1000;
+const STATE_TTL = 10 * 60 * 1000;
+const EMAIL_CODE_TTL = 10 * 60 * 1000;
+const EMAIL_SEND_WINDOW = 10 * 60 * 1000;
+const EMAIL_MAX_PER_EMAIL = 5;
+const EMAIL_MAX_PER_IP = 10;
+const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,}$/;
+
+function bytesToBase64Url(bytes) {
+  let s = '';
+  for (const b of bytes) s += String.fromCharCode(b);
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+function randomToken(n = 32) {
+  const b = new Uint8Array(n);
+  crypto.getRandomValues(b);
+  return bytesToBase64Url(b);
+}
+async function sha256Hex(value) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(value)));
+  return Array.from(new Uint8Array(buf)).map((x) => x.toString(16).padStart(2, '0')).join('');
+}
+function getCookie(request, name) {
+  const raw = String(request.headers.get('Cookie') || '');
+  for (const part of raw.split(';')) {
+    const i = part.indexOf('=');
+    if (i < 0) continue;
+    if (part.slice(0, i).trim() === name) return decodeURIComponent(part.slice(i + 1).trim());
+  }
+  return '';
+}
+function sessionCookie(token, request, maxAge) {
+  const secure = new URL(request.url).protocol === 'https:' ? '; Secure' : '';
+  return SESSION_COOKIE + '=' + encodeURIComponent(token) + '; Path=/; HttpOnly; SameSite=Lax' + secure +
+    '; Max-Age=' + (maxAge != null ? maxAge : Math.floor(SESSION_TTL / 1000));
+}
+function oauthStateCookie(token, request, maxAge) {
+  const secure = new URL(request.url).protocol === 'https:' ? '; Secure' : '';
+  return OAUTH_COOKIE + '=' + encodeURIComponent(token) + '; Path=/api/auth; HttpOnly; SameSite=Lax' + secure +
+    '; Max-Age=' + (maxAge != null ? maxAge : Math.floor(STATE_TTL / 1000));
+}
+function cleanNext(value) {
+  const s = String(value || '/');
+  if (!s.startsWith('/') || s.startsWith('//') || /[\r\n]/.test(s)) return '/';
+  return s.slice(0, 500);
+}
+function oauthBase(request, env) {
+  return String((env && env.OAUTH_BASE_URL) || new URL(request.url).origin).replace(/\/+$/, '');
+}
+function oauthConfig(env) {
+  return {
+    google: { id: String(env.GOOGLE_CLIENT_ID || ''), secret: String(env.GOOGLE_CLIENT_SECRET || '') },
+    x: { id: String(env.X_CLIENT_ID || ''), secret: String(env.X_CLIENT_SECRET || '') },
+  };
+}
+function emailLoginEnabled(env) {
+  return !!(env && env.RESEND_API_KEY && env.EMAIL_FROM);
+}
+function providerEnabled(env, provider) {
+  const c = oauthConfig(env)[provider];
+  return !!(c && c.id && c.secret);
+}
+async function getSessionUser(request, env) {
+  if (!env.DB) return null;
+  const token = getCookie(request, SESSION_COOKIE);
+  if (!token) return null;
+  const tokenHash = await sha256Hex(token);
+  const row = await env.DB.prepare(
+    'SELECT u.id,u.provider,u.display_name,u.avatar_url FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>?'
+  ).bind(tokenHash, Date.now()).first();
+  if (!row) return null;
+  return { id: row.id, provider: row.provider, name: row.display_name || '', avatar: row.avatar_url || '' };
+}
+async function authConfigResponse(env) {
+  const cfg = oauthConfig(env);
+  return {
+    ok: true,
+    turnstileSiteKey: String(env.TURNSTILE_SITE_KEY || ''),
+    turnstile: !!(env.TURNSTILE_SITE_KEY && env.TURNSTILE_SECRET),
+    providers: {
+      google: !!(cfg.google.id && cfg.google.secret),
+      x: !!(cfg.x.id && cfg.x.secret),
+      email: emailLoginEnabled(env),
+    },
+  };
+}
+async function authMe(request, env) {
+  if (!env.DB) return json({ ok: false, error: 'D1 未绑定' }, 503, env);
+  const user = await getSessionUser(request, env);
+  return json({ ok: true, user }, 200, env);
+}
+function redirectResponse(location, extraHeaders) {
+  return new Response(null, {
+    status: 302,
+    headers: Object.assign({ Location: location, 'Cache-Control': 'no-store' }, extraHeaders || {}),
+  });
+}
+function authErrorRedirect(next, message) {
+  const target = new URL(cleanNext(next), 'https://placeholder.invalid');
+  target.searchParams.set('auth_error', message);
+  return redirectResponse(target.pathname + target.search + target.hash);
+}
+async function startOAuth(request, env, provider) {
+  if (!env.DB) return json({ ok: false, error: 'D1 未绑定' }, 503, env);
+  if (!['google', 'x'].includes(provider)) return json({ ok: false, error: '不支持的登录方式' }, 404, env);
+  const cfg = oauthConfig(env)[provider];
+  if (!cfg || !cfg.id || !cfg.secret) return json({ ok: false, error: '该登录方式尚未配置' }, 503, env);
+  const u = new URL(request.url);
+  const next = cleanNext(u.searchParams.get('next'));
+  const base = oauthBase(request, env);
+  const redirectUri = base + '/api/auth/callback/' + provider;
+  const state = randomToken(24);
+  let codeVerifier = '';
+  const now = Date.now();
+  await env.DB.prepare('DELETE FROM oauth_states WHERE created_at<?').bind(now - STATE_TTL).run();
+  await env.DB.prepare(
+    'INSERT INTO oauth_states (state,provider,redirect_uri,code_verifier,next_path,created_at) VALUES (?,?,?,?,?,?)'
+  ).bind(state, provider, redirectUri, '', next, now).run();
+  let url;
+  if (provider === 'google') {
+    url = new URL('https://accounts.google.com/o/oauth2/v2/auth');
+    url.searchParams.set('client_id', cfg.id);
+    url.searchParams.set('redirect_uri', redirectUri);
+    url.searchParams.set('response_type', 'code');
+    url.searchParams.set('scope', 'openid email profile');
+    url.searchParams.set('state', state);
+    url.searchParams.set('prompt', 'select_account');
+  } else if (provider === 'x') {
+    codeVerifier = randomToken(48);
+    const challenge = bytesToBase64Url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(codeVerifier))));
+    await env.DB.prepare('UPDATE oauth_states SET code_verifier=? WHERE state=?').bind(codeVerifier, state).run();
+    url = new URL('https://twitter.com/i/oauth2/authorize');
+    url.searchParams.set('client_id', cfg.id);
+    url.searchParams.set('redirect_uri', redirectUri);
+    url.searchParams.set('response_type', 'code');
+    url.searchParams.set('scope', 'users.read tweet.read');
+    url.searchParams.set('state', state);
+    url.searchParams.set('code_challenge', challenge);
+    url.searchParams.set('code_challenge_method', 'S256');
+  } else {
+    return json({ ok: false, error: '不支持的登录方式' }, 404, env);
+  }
+  return redirectResponse(url.toString(), { 'Set-Cookie': oauthStateCookie(state, request) });
+}
+async function exchangeGoogle(code, redirectUri, cfg) {
+  const form = new URLSearchParams({
+    code, client_id: cfg.id, client_secret: cfg.secret,
+    redirect_uri: redirectUri, grant_type: 'authorization_code',
+  });
+  const res = await fetchWithTimeout('https://oauth2.googleapis.com/token', {
+    method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' }, body: form,
+  }, 10000);
+  const t = await res.json();
+  if (!res.ok || !t.access_token) throw new Error('Google 换取 token 失败');
+  const infoRes = await fetchWithTimeout('https://www.googleapis.com/oauth2/v3/userinfo', {
+    headers: { Authorization: 'Bearer ' + t.access_token, Accept: 'application/json' },
+  }, 10000);
+  const p = await infoRes.json();
+  if (!infoRes.ok || !p.sub) throw new Error('Google 获取用户信息失败');
+  return { provider: 'google', pid: String(p.sub), name: p.name || p.email || 'Google 用户', avatar: p.picture || '' };
+}
+async function exchangeX(code, redirectUri, cfg, codeVerifier) {
+  const basic = btoa(cfg.id + ':' + cfg.secret);
+  const form = new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: redirectUri });
+  if (codeVerifier) form.set('code_verifier', codeVerifier);
+  const res = await fetchWithTimeout('https://api.twitter.com/2/oauth2/token', {
+    method: 'POST', headers: {
+      Authorization: 'Basic ' + basic, 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json',
+    }, body: form,
+  }, 10000);
+  const t = await res.json();
+  if (!res.ok || !t.access_token) throw new Error('X 换取 token 失败');
+  const infoRes = await fetchWithTimeout('https://api.twitter.com/2/users/me?user.fields=profile_image_url,name,username', {
+    headers: { Authorization: 'Bearer ' + t.access_token, Accept: 'application/json' },
+  }, 10000);
+  const p = await infoRes.json();
+  if (!infoRes.ok || !p.data || !p.data.id) throw new Error('X 获取用户信息失败');
+  return { provider: 'x', pid: String(p.data.id), name: p.data.name || p.data.username || 'X 用户', avatar: p.data.profile_image_url || '' };
+}
+async function upsertUser(env, profile, now) {
+  let row = await env.DB.prepare('SELECT id FROM users WHERE provider=? AND provider_user_id=?').bind(profile.provider, profile.pid).first();
+  if (row) {
+    await env.DB.prepare('UPDATE users SET display_name=?,avatar_url=?,last_login_at=? WHERE id=?')
+      .bind(profile.name, profile.avatar, now, row.id).run();
+    return row.id;
+  }
+  const ins = await env.DB.prepare(
+    'INSERT INTO users (provider,provider_user_id,display_name,avatar_url,created_at,last_login_at) VALUES (?,?,?,?,?,?)'
+  ).bind(profile.provider, profile.pid, profile.name, profile.avatar, now, now).run();
+  let userId = ins && ins.meta && ins.meta.last_row_id;
+  if (!userId) {
+    row = await env.DB.prepare('SELECT id FROM users WHERE provider=? AND provider_user_id=?').bind(profile.provider, profile.pid).first();
+    userId = row && row.id;
+  }
+  return userId;
+}
+async function createSession(env, userId, request, now) {
+  const token = randomToken(32);
+  const tokenHash = await sha256Hex(token);
+  await env.DB.prepare('DELETE FROM sessions WHERE expires_at<?').bind(now).run();
+  await env.DB.prepare('INSERT INTO sessions (token_hash,user_id,created_at,expires_at) VALUES (?,?,?,?)')
+    .bind(tokenHash, userId, now, now + SESSION_TTL).run();
+  return sessionCookie(token, request);
+}
+async function oauthCallback(request, env, provider) {
+  if (!env.DB) return json({ ok: false, error: 'D1 未绑定' }, 503, env);
+  if (!['google', 'x'].includes(provider)) return json({ ok: false, error: '不支持的登录方式' }, 404, env);
+  const u = new URL(request.url);
+  const code = String(u.searchParams.get('code') || '');
+  const state = String(u.searchParams.get('state') || '');
+  if (!code || !state) return json({ ok: false, error: '缺少 code 或 state' }, 400, env);
+  const stateCookie = getCookie(request, OAUTH_COOKIE);
+  if (!stateCookie || stateCookie !== state) {
+    return json({ ok: false, error: '登录状态校验失败，请重新登录' }, 400, env);
+  }
+  const st = await env.DB.prepare('SELECT * FROM oauth_states WHERE state=? AND provider=?').bind(state, provider).first();
+  if (!st || Date.now() - Number(st.created_at) > STATE_TTL) return json({ ok: false, error: '登录状态已过期，请重新登录' }, 400, env);
+  await env.DB.prepare('DELETE FROM oauth_states WHERE state=?').bind(state).run();
+  const cfg = oauthConfig(env)[provider];
+  if (!cfg || !cfg.id || !cfg.secret) return authErrorRedirect(st.next_path, '该登录方式尚未配置');
+  let profile;
+  try {
+    if (provider === 'google') profile = await exchangeGoogle(code, st.redirect_uri, cfg);
+    else profile = await exchangeX(code, st.redirect_uri, cfg, st.code_verifier);
+  } catch (e) {
+    return authErrorRedirect(st.next_path, String(e && e.message || e));
+  }
+  const now = Date.now();
+  const userId = await upsertUser(env, profile, now);
+  if (!userId) return authErrorRedirect(st.next_path, '创建账号失败');
+  const cookie = await createSession(env, userId, request, now);
+  return redirectResponse(cleanNext(st.next_path), { 'Set-Cookie': cookie });
+}
+async function authLogout(request, env) {
+  if (env.DB) {
+    const token = getCookie(request, SESSION_COOKIE);
+    if (token) await env.DB.prepare('DELETE FROM sessions WHERE token_hash=?').bind(await sha256Hex(token)).run();
+  }
+  return json({ ok: true }, 200, env, { 'Set-Cookie': sessionCookie('', request, 0) });
+}
+function normEmail(v) {
+  return String(v || '').trim().toLowerCase().slice(0, 254);
+}
+function validEmail(email) {
+  return email.length <= 254 && EMAIL_RE.test(email);
+}
+function genEmailCode() {
+  const a = new Uint32Array(1);
+  crypto.getRandomValues(a);
+  return String(a[0] % 1000000).padStart(6, '0');
+}
+async function hashEmailCode(env, email, code) {
+  return sha256Hex(String(code) + '|' + email + '|' + String(env.EMAIL_SALT || env.IP_SALT || 'gzmetro-email'));
+}
+async function sendEmailCode(env, email, code) {
+  const html = '<div style="font-family:system-ui,-apple-system,sans-serif;line-height:1.7;color:#1f2430">' +
+    '<h2 style="margin:0 0 12px">广州地铁推演登录验证码</h2>' +
+    '<p>你的验证码是：</p>' +
+    '<p style="font-size:30px;letter-spacing:6px;font-weight:700;margin:12px 0">' + code + '</p>' +
+    '<p>10 分钟内有效，请勿转告他人。如果不是你本人操作，可以忽略这封邮件。</p>' +
+    '<p style="color:#6b7280;font-size:12px">广州地铁 · 运行推演（非官方站点）</p></div>';
+  const res = await fetchWithTimeout('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer ' + String(env.RESEND_API_KEY || ''),
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify({
+      from: String(env.EMAIL_FROM || ''),
+      to: [email],
+      subject: '广州地铁推演登录验证码',
+      html,
+    }),
+  }, 10000);
+  if (!res.ok) {
+    let detail = '';
+    try { detail = (await res.text()).slice(0, 300); } catch {}
+    throw new Error('Resend 发送失败 ' + res.status + (detail ? '：' + detail : ''));
+  }
+}
+async function emailStart(request, env) {
+  if (!env.DB) return json({ ok: false, error: 'D1 未绑定' }, 503, env);
+  if (!emailLoginEnabled(env)) return json({ ok: false, error: '邮箱登录尚未配置（缺少 RESEND_API_KEY 或 EMAIL_FROM）' }, 503, env);
+  let body;
+  try { body = await request.json(); } catch { return json({ ok: false, error: '请求体不是合法 JSON' }, 400, env); }
+  const email = normEmail(body.email);
+  if (!validEmail(email)) return json({ ok: false, error: '请输入有效的邮箱地址' }, 400, env);
+  const ip = request.headers.get('CF-Connecting-IP') ||
+    String(request.headers.get('X-Forwarded-For') || '').split(',')[0].trim() || 'local';
+  const tv = await verifyTurnstile(env, body.turnstileToken, ip);
+  if (!tv.ok) return json({ ok: false, code: 'TURNSTILE_FAILED', error: tv.error }, tv.status, env);
+  const now = Date.now();
+  const ipHash = await hash(ip + '|' + (env.IP_SALT || 'gzmetro-sync'));
+  try {
+    const last = await env.DB.prepare('SELECT created_at FROM email_codes WHERE email=? ORDER BY created_at DESC LIMIT 1').bind(email).first();
+    if (last && now - Number(last.created_at) < 60 * 1000) {
+      return json({ ok: false, code: 'RATE_LIMITED', error: '验证码发送太频繁，请 60 秒后再试' }, 429, env);
+    }
+    const cntEmail = await env.DB.prepare('SELECT COUNT(*) AS n FROM email_codes WHERE email=? AND created_at>=?').bind(email, now - EMAIL_SEND_WINDOW).first();
+    if (Number((cntEmail && cntEmail.n) || 0) >= EMAIL_MAX_PER_EMAIL) {
+      return json({ ok: false, code: 'RATE_LIMITED', error: '验证码发送次数过多，请稍后再试' }, 429, env);
+    }
+    const cntIp = await env.DB.prepare('SELECT COUNT(*) AS n FROM email_codes WHERE ip_hash=? AND created_at>=?').bind(ipHash, now - EMAIL_SEND_WINDOW).first();
+    if (Number((cntIp && cntIp.n) || 0) >= EMAIL_MAX_PER_IP) {
+      return json({ ok: false, code: 'RATE_LIMITED', error: '验证码发送次数过多，请稍后再试' }, 429, env);
+    }
+    const code = genEmailCode();
+    const codeHash = await hashEmailCode(env, email, code);
+    await env.DB.prepare('DELETE FROM email_codes WHERE email=?').bind(email).run();
+    await env.DB.prepare(
+      'INSERT INTO email_codes (email,code_hash,expires_at,attempts,created_at,ip_hash) VALUES (?,?,?,?,?,?)'
+    ).bind(email, codeHash, now + EMAIL_CODE_TTL, 0, now, ipHash).run();
+    try {
+      await sendEmailCode(env, email, code);
+    } catch (e) {
+      await env.DB.prepare('DELETE FROM email_codes WHERE email=? AND code_hash=?').bind(email, codeHash).run();
+      return json({ ok: false, error: '验证码邮件发送失败，请稍后再试' }, 502, env);
+    }
+    return json({ ok: true, sent: true, expiresIn: Math.floor(EMAIL_CODE_TTL / 1000) }, 200, env);
+  } catch (e) {
+    return json({ ok: false, error: '验证码发送失败，请稍后再试' }, 500, env);
+  }
+}
+async function emailVerify(request, env) {
+  if (!env.DB) return json({ ok: false, error: 'D1 未绑定' }, 503, env);
+  let body;
+  try { body = await request.json(); } catch { return json({ ok: false, error: '请求体不是合法 JSON' }, 400, env); }
+  const email = normEmail(body.email);
+  const code = String(body.code || '').trim();
+  if (!validEmail(email)) return json({ ok: false, error: '请输入有效的邮箱地址' }, 400, env);
+  if (!/^\d{6}$/.test(code)) return json({ ok: false, error: '请输入 6 位验证码' }, 400, env);
+  const now = Date.now();
+  const row = await env.DB.prepare('SELECT * FROM email_codes WHERE email=? ORDER BY created_at DESC LIMIT 1').bind(email).first();
+  if (!row) return json({ ok: false, error: '验证码已过期或不存在，请重新获取' }, 400, env);
+  if (Number(row.expires_at) < now) {
+    await env.DB.prepare('DELETE FROM email_codes WHERE email=?').bind(email).run();
+    return json({ ok: false, error: '验证码已过期，请重新获取' }, 400, env);
+  }
+  if (Number(row.attempts) >= 5) {
+    await env.DB.prepare('DELETE FROM email_codes WHERE email=?').bind(email).run();
+    return json({ ok: false, error: '验证码尝试次数过多，请重新获取' }, 400, env);
+  }
+  const codeHash = await hashEmailCode(env, email, code);
+  if (codeHash !== row.code_hash) {
+    await env.DB.prepare('UPDATE email_codes SET attempts=attempts+1 WHERE id=?').bind(row.id).run();
+    const left = 5 - (Number(row.attempts) + 1);
+    return json({ ok: false, error: left > 0 ? '验证码不正确，还可以再试 ' + left + ' 次' : '验证码错误次数过多，请重新获取' }, 401, env);
+  }
+  await env.DB.prepare('DELETE FROM email_codes WHERE email=?').bind(email).run();
+  const userId = await upsertUser(env, { provider: 'email', pid: email, name: email, avatar: '' }, now);
+  if (!userId) return json({ ok: false, error: '创建账号失败' }, 500, env);
+  const cookie = await createSession(env, userId, request, now);
+  return json({ ok: true, user: { id: userId, provider: 'email', name: email, avatar: '' } }, 200, env, { 'Set-Cookie': cookie });
+}
+async function verifyTurnstile(env, token, ip) {
+  if (!env.TURNSTILE_SECRET) return { ok: false, status: 503, error: '未配置 Turnstile Secret' };
+  if (!String(token || '').trim()) return { ok: false, status: 400, error: '请先完成人机验证' };
+  let res;
+  try {
+    const form = new URLSearchParams({ secret: String(env.TURNSTILE_SECRET), response: String(token) });
+    if (ip && ip !== 'local') form.set('remoteip', ip);
+    res = await fetchWithTimeout('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+      method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' }, body: form,
+    }, 8000);
+  } catch { return { ok: false, status: 503, error: '人机验证服务连接失败' }; }
+  let data = null;
+  try { data = await res.json(); } catch {}
+  if (!res.ok || !data || data.success !== true) return { ok: false, status: 403, error: '人机验证失败，请重试' };
+  return { ok: true };
+}
 
 async function aggregate(db, line, dir, date) {
   const since = Date.now() - W;
@@ -82,8 +457,17 @@ async function getReports(request, env) {
 }
 
 async function postReports(request, env) {
+  if (!env.DB) return json({ ok: false, error: 'D1 未绑定' }, 503, env);
   let body;
   try { body = await request.json(); } catch { return json({ ok: false, error: '请求体不是合法 JSON' }, 400, env); }
+  const ip = request.headers.get('CF-Connecting-IP') ||
+    String(request.headers.get('X-Forwarded-For') || '').split(',')[0].trim() || 'local';
+  const user = await getSessionUser(request, env);
+  if (!user) {
+    return json({ ok: false, code: 'AUTH_REQUIRED', error: '请先使用 Google / X / 邮箱登录后再提交校正或删班' }, 401, env);
+  }
+  const tv = await verifyTurnstile(env, body.turnstileToken, ip);
+  if (!tv.ok) return json({ ok: false, code: 'TURNSTILE_FAILED', error: tv.error }, tv.status, env);
   const line = String(body.lineId || '').trim();
   const dir = String(body.dirTo || '').trim();
   const name = String(body.stationName || '').trim();
@@ -106,8 +490,6 @@ async function postReports(request, env) {
       !Number.isFinite(actual) || actual < 0 || actual > 30) {
     return json({ ok: false, error: '参数不合法，或不是上海时区今天' }, 400, env);
   }
-  const ip = request.headers.get('CF-Connecting-IP') ||
-    String(request.headers.get('X-Forwarded-For') || '').split(',')[0].trim() || 'local';
   const ipHash = await hash(ip + '|' + (env.IP_SALT || 'gzmetro-sync'));
   const c = await env.DB.prepare(
     'SELECT COUNT(*) AS n FROM reports WHERE ip_hash=? AND created_at>=?'
@@ -848,6 +1230,36 @@ async function handleApi(request, env) {
   if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors(env) });
   const u = new URL(request.url);
   const p = u.pathname;
+  if (p === '/api/auth/config') {
+    if (request.method !== 'GET') return json({ ok: false, error: '方法不支持' }, 405, env);
+    return json(await authConfigResponse(env), 200, env);
+  }
+  if (p === '/api/auth/me') {
+    if (request.method !== 'GET') return json({ ok: false, error: '方法不支持' }, 405, env);
+    return authMe(request, env);
+  }
+  if (p === '/api/auth/logout') {
+    if (request.method !== 'POST') return json({ ok: false, error: '方法不支持' }, 405, env);
+    return authLogout(request, env);
+  }
+  if (p === '/api/auth/email/start') {
+    if (request.method !== 'POST') return json({ ok: false, error: '方法不支持' }, 405, env);
+    return emailStart(request, env);
+  }
+  if (p === '/api/auth/email/verify') {
+    if (request.method !== 'POST') return json({ ok: false, error: '方法不支持' }, 405, env);
+    return emailVerify(request, env);
+  }
+  if (p === '/api/auth/google' || p === '/api/auth/x') {
+    if (request.method !== 'GET') return json({ ok: false, error: '方法不支持' }, 405, env);
+    return startOAuth(request, env, p.slice('/api/auth/'.length));
+  }
+  if (p.startsWith('/api/auth/callback/')) {
+    if (request.method !== 'GET') return json({ ok: false, error: '方法不支持' }, 405, env);
+    const provider = p.slice('/api/auth/callback/'.length);
+    if (!['google', 'x'].includes(provider)) return json({ ok: false, error: '不支持的登录方式' }, 404, env);
+    return oauthCallback(request, env, provider);
+  }
   if (p === '/api/health') {
     return json({ ok: true, service: 'gzmetro-sync', runtime: 'pages', date: today(), now: Date.now() }, 200, env);
   }
@@ -901,4 +1313,14 @@ export const __test = {
   refreshNotices,
   aiExtract,
   handleApi,
+  getSessionUser,
+  verifyTurnstile,
+  postReports,
+  aggregate,
+  oauthCallback,
+  startOAuth,
+  emailStart,
+  emailVerify,
+  upsertUser,
+  createSession,
 };

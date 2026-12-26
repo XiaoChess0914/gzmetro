@@ -45,10 +45,12 @@
 - 倍速：1× / 60× / 300× / 600×，也可填 0.5–3600 的任意倍数；
 - 时刻：跳到今天任意时间，早于现在是回放，晚于现在是预测，可一键回到现在；
 - 快车：有逐班图的线路直接使用抓取到的 K 车次，停站、班次、短交路按实际运行图；公开快车表只作备用；
-- 实际校正：从“接下来 3 班”里选具体一班，按它还有几分钟修正当前线路、当前方向、今天的全部班次；0 表示已到站；有 0/1/2/3/5/10 快捷分钟；
+- 实际校正（需登录）：从“接下来 3 班”里选具体一班，按它还有几分钟修正当前线路、当前方向、今天的全部班次；0 表示已到站；有 0/1/2/3/5/10 快捷分钟；
 - 本机校正只存 localStorage，只影响当前线路、当前方向、当天，换线或第二天失效；
 - 配置共享服务后，校正会在 45 分钟内按中位数同步给其他访客；共享服务连不上时回退本机校正；
-- 删班：预报行右侧的“删”会把这一班从地图和到站预报里去掉；本机删班当天有效，共享删班当天有效，和校正的平移量分开保存。
+- 删班（需登录）：预报行右侧的“删”会把这一班从地图和到站预报里去掉；本机删班当天有效，共享删班当天有效，和校正的平移量分开保存；
+- 登录：页面顶部“登录”支持 Google、X OAuth 和邮箱验证码；邮箱会收到 6 位验证码，10 分钟内有效。登录发码、校正和删班都要通过 Cloudflare Turnstile 人机验证；登录态保存在 HttpOnly Cookie 里 30 天。取消 QQ 登录，改为邮箱验证码。
+- 权限：浏览地图、列车推演和到站预报无需登录；只有登录用户才能提交校正或删班。GitHub Pages 备用站只读，写操作去 Cloudflare Pages 主站。
 
 ### 官方信息
 
@@ -65,7 +67,17 @@
 
 项目不需要构建，用任意静态服务器托管仓库根目录即可；data.json 和 timetable.json 需要通过 HTTP 读取，不要直接用 file:// 打开 index.html。
 
-页面本身是静态 HTML / CSS / JavaScript；在线版另接一个可选的 Pages Functions（_worker.js）后端，负责共享校正、官方状态代理和站级公告读取。站级公告的定时刷新可以放在一个很小的独立 Worker 里，也可以由 GitHub Actions 定时抓取；两者都写入 D1，再由 Pages 读取。如果 Cloudflare 出口抓不到官网，可把抓取解析放到国内机器（relay-server.mjs），Pages 只负责拉取结果，部署见 RELAY-SETUP.md。只用静态托管时，页面仍按运行图推演，但共享校正和官方公告不会工作。
+页面本身是静态 HTML / CSS / JavaScript；在线版另接一个可选的 Pages Functions（_worker.js）后端，负责共享校正、官方状态代理和站级公告读取。站级公告的定时刷新可以放在一个很小的独立 Worker 里，也可以由 GitHub Actions 定时抓取；两者都写入 D1，再由 Pages 读取。如果 Cloudflare 出口抓不到官网，可把抓取解析放到国内机器（relay-server.mjs），Pages 只负责拉取结果，部署见 RELAY-SETUP.md。只用静态托管时，页面仍按运行图推演，但共享校正、登录写操作和官方公告不会工作。
+
+## 登录与校正权限
+
+- 公开读取：地图、线路数据、到站预报、共享校正读取（GET /api/reports）都不需要登录。
+- 登录方式：Google OAuth、X OAuth、邮箱 6 位验证码。邮箱验证码由后端调用 Resend API 发送，只在 D1 保存哈希；10 分钟有效，同一邮箱/同一 IP 有发送频率限制。
+- 人机验证：登录发码和写入操作（POST /api/reports）需要 Cloudflare Turnstile token，由服务端调用 siteverify 校验。
+- 会话：登录成功后写入 HttpOnly、SameSite=Lax 的 gzmetro_session Cookie，30 天有效；账号、会话、OAuth state、邮箱验证码分别存在 D1 的 users / sessions / oauth_states / email_codes 表。
+- 写权限：POST /api/reports（校正和删班）必须先登录并带有效 Turnstile token，否则返回 401 AUTH_REQUIRED 或 403；未登录时前端禁用校正和删班。
+- 备用站：GitHub Pages 与主站跨域，备用页只读；需要校正或删班请打开 https://gzmetro-live-0914.pages.dev/ 。
+- 配置：OAuth、Resend、Turnstile 的密钥都只放 Cloudflare Pages 环境变量（Google/X Client ID 和 Secret、RESEND_API_KEY、EMAIL_FROM、TURNSTILE_SITE_KEY、TURNSTILE_SECRET）；不要写进前端文件。
 
 ## AI 只做公告兜底
 
@@ -92,6 +104,31 @@ AI 只决定“某站是否关站、飞站或整线中断”，不计算列车�
 - **广州地铁官网新闻** — https://www.gzmtr.com/gywm/xwzx/gsxw.htm ，由后台 Cron Worker 或 GitHub Actions 定时抓取正文并解析站级公告，写入 D1；如果配置了国内中转，则由 relay-server.mjs 抓取解析、Pages 拉取。页面只读 /api/notices 缓存。只读公开页面，不绕验证码。
 
 data.json 是已经生成好的线路数据，普通使用不需要重建。timetable.json 是 2025-10-29 工作日逐班运行图，含每班车停靠站、到发时刻、停站秒数、短交路和 K 快车；express.json 是逐班图缺失时的备用快车数据。
+
+## 部署
+
+### GitHub / Pages 运行文件
+
+仓库根目录需要这些运行文件：index.html、style.css、app.js、data.json、express.json、timetable.json、logo.png、logo-dark.png、network-map.webp、logo-full.png、sync-config.js、sync.js、_worker.js、schema.sql。
+
+Pages 高级模式设置：连接 GitHub 仓库 XiaoChess0914/gzmetro，生产分支 main，框架预设“无”，构建命令 exit 0，输出目录 /。修改 _worker.js、sync.js、schema.sql 或环境变量后需要重新部署。
+
+### D1 与环境变量（Cloudflare Pages 项目 gzmetro-live-0914）
+
+1. 在 D1 数据库 gzmetro-sync 的控制台执行最新 schema.sql，创建 users、sessions、oauth_states、email_codes 表（已有 reports 表保留）。
+2. 绑定 D1 变量 DB 到 gzmetro-sync。
+3. 设置环境变量/密钥：GOOGLE_CLIENT_ID、GOOGLE_CLIENT_SECRET、X_CLIENT_ID、X_CLIENT_SECRET、RESEND_API_KEY、EMAIL_FROM、TURNSTILE_SITE_KEY、TURNSTILE_SECRET；已有的 IP_SALT 保留，可选 EMAIL_SALT、OAUTH_BASE_URL。
+4. Google OAuth 回调地址填 https://gzmetro-live-0914.pages.dev/api/auth/callback/google；X 回调地址填 https://gzmetro-live-0914.pages.dev/api/auth/callback/x。
+5. Cloudflare Turnstile 域名填 gzmetro-live-0914.pages.dev，站点密钥填 TURNSTILE_SITE_KEY，服务端密钥填 TURNSTILE_SECRET。
+6. Resend 需要验证发件域名后使用自己的 EMAIL_FROM；未验证域名时 onboarding@resend.dev 只能测试发送到本人邮箱。
+7. 保存环境变量并重新部署，然后访问 https://gzmetro-live-0914.pages.dev/api/auth/config 确认 providers、turnstile 生效；本机可打开 /api/health 检查 D1。
+
+### 上传顺序
+
+1. 先执行 D1 schema.sql；
+2. 上传更新后的 _worker.js、sync.js、schema.sql、app.js、index.html、style.css、README.md 到 GitHub 仓库根目录（其他数据/图片文件保持不动）；
+3. 在 Cloudflare Pages 设置里配置环境变量和 D1 绑定；
+4. 重新部署后，用 Google/X/邮箱分别登录一次，确认校正和删班按钮可用。
 
 ## 已知限制
 
