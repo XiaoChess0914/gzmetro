@@ -1324,6 +1324,21 @@ function jinaNewsUrl(url) {
   return 'https://r.jina.ai/' + String(url || '').replace(/^https?:\/\//, 'http://');
 }
 
+function jinaMarkdownToHtml(markdown) {
+  const escapeText = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const raw = String(markdown || '');
+  const tm = raw.match(/^Title:\s*(.+)$/m);
+  let title = tm ? tm[1].trim() : '';
+  title = title.replace(/\s*[-_|]\s*广州地铁[\s\S]*$/, '').trim() || title;
+  const marker = 'Markdown Content:';
+  const at = raw.indexOf(marker);
+  let body = at >= 0 ? raw.slice(at + marker.length) : raw;
+  body = body.replace(/!\[[^\]]*\]\([^)]*\)/g, ' ');
+  body = body.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, '<a href="$2">$1</a>');
+  body = body.replace(/\*\*/g, '');
+  return '<!DOCTYPE html><html><head><meta charset="utf-8"><title>' + escapeText(title) + '</title></head><body><div id="vsb_content">' + body + '</div></body></html>';
+}
+
 async function fetchNewsHtml(url, timeoutMs, cacheTtl) {
   const opts = {
     headers: NEWS_HEADERS,
@@ -1339,11 +1354,17 @@ async function fetchNewsHtml(url, timeoutMs, cacheTtl) {
   }
   try {
     const res = await fetchWithTimeout(jinaNewsUrl(url), {
-      headers: Object.assign({}, NEWS_HEADERS, { 'X-Return-Format': 'html' }),
+      headers: Object.assign({}, NEWS_HEADERS),
       cf: { cacheTtl, cacheEverything: true },
     }, timeoutMs);
-    if (res.ok) return await res.text();
-    throw new Error('公告代理 ' + res.status);
+    if (res.ok) {
+      const text = await res.text();
+      if (/<html[\s>]/i.test(text) || /<body[\s>]/i.test(text) || /<a\s/i.test(text)) return text;
+      return jinaMarkdownToHtml(text);
+    }
+    let detail = '';
+    try { detail = String(await res.text()).replace(/\s+/g, ' ').slice(0, 160); } catch {}
+    throw new Error('公告代理 ' + res.status + (detail ? ' ' + detail : ''));
   } catch (err) {
     const directMsg = String(firstError && firstError.message || firstError || '');
     const proxyMsg = String(err && err.message || err || '');
