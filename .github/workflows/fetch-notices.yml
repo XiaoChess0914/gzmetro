@@ -23,4 +23,5 @@ jobs:
           NOTICE_IMPORT_SECRET: ${{ secrets.NOTICE_IMPORT_SECRET }}
           NOTICE_LIST_TIMEOUT_MS: '20000'
           NOTICE_DETAIL_TIMEOUT_MS: '15000'
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
         run: node github-notices-fetch.mjs
