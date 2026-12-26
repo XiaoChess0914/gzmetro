@@ -69,7 +69,7 @@
 
 项目不需要构建，用任意静态服务器托管仓库根目录即可；data.json 和 timetable.json 需要通过 HTTP 读取，不要直接用 file:// 打开 index.html。
 
-页面本身是静态 HTML / CSS / JavaScript；在线版另接一个可选的 Pages Functions（_worker.js）后端，负责共享校正、官方状态代理和站级公告读取。站级公告的定时刷新可以放在一个很小的独立 Worker 里，也可以由 GitHub Actions 定时抓取；两者都写入 D1，再由 Pages 读取。如果 Cloudflare 出口抓不到官网，可把抓取解析放到国内机器（relay-server.mjs），Pages 只负责拉取结果，部署见 RELAY-SETUP.md。只用静态托管时，页面仍按运行图推演，但共享校正、登录写操作和官方公告不会工作。
+页面本身是静态 HTML / CSS / JavaScript；在线版另接一个可选的 Pages Functions（_worker.js）后端，负责共享校正、官方状态代理和站级公告读取。站级公告的定时刷新可以放在一个很小的独立 Worker 里，也可以由 GitHub Actions 定时抓取；两者都写入 D1，再由 Pages 读取。如果 Cloudflare 出口抓不到官网，可由国内中转节点（relay-server.mjs）抓取解析，Pages 只负责拉取结果。只用静态托管时，页面仍按运行图推演，但共享校正、登录写操作和官方公告不会工作。
 
 ## 登录与校正权限
 
@@ -107,31 +107,6 @@ AI 只决定“某站是否关站、飞站或整线中断”，不计算列车�
 - **广州地铁官网新闻** — https://www.gzmtr.com/gywm/xwzx/gsxw.htm ，由后台 Cron Worker 或 GitHub Actions 定时抓取正文并解析站级公告，写入 D1；如果配置了国内中转，则由 relay-server.mjs 抓取解析、Pages 拉取。页面只读 /api/notices 缓存。只读公开页面，不绕验证码。
 
 data.json 是已经生成好的线路数据，普通使用不需要重建。timetable.json 是 2025-10-29 工作日逐班运行图，含每班车停靠站、到发时刻、停站秒数、短交路和 K 快车；express.json 是逐班图缺失时的备用快车数据。
-
-## 部署
-
-### GitHub / Pages 运行文件
-
-仓库根目录需要这些运行文件：index.html、style.css、app.js、data.json、express.json、timetable.json、logo.png、logo-dark.png、network-map.webp、logo-full.png、sync-config.js、sync.js、_worker.js、schema.sql。
-
-Pages 高级模式设置：连接 GitHub 仓库 XiaoChess0914/gzmetro，生产分支 main，框架预设“无”，构建命令 exit 0，输出目录 /。修改 _worker.js、sync.js、schema.sql 或环境变量后需要重新部署。
-
-### D1 与环境变量（Cloudflare Pages 项目 gzmetro-live-0914）
-
-1. 在 D1 数据库 gzmetro-sync 的控制台执行最新 schema.sql：创建/更新 users、sessions、oauth_states、email_codes、user_profiles、trip_events 表，并把旧的 reports 删班记录迁移进 trip_events（已有 reports 表保留）。
-2. 绑定 D1 变量 DB 到 gzmetro-sync。
-3. 设置环境变量/密钥：GOOGLE_CLIENT_ID、GOOGLE_CLIENT_SECRET、X_CLIENT_ID、X_CLIENT_SECRET、RESEND_API_KEY、EMAIL_FROM、TURNSTILE_SITE_KEY、TURNSTILE_SECRET；已有的 IP_SALT 保留，可选 EMAIL_SALT、OAUTH_BASE_URL。
-4. Google OAuth 回调地址填 https://gzmetro-live-0914.pages.dev/api/auth/callback/google；X 回调地址填 https://gzmetro-live-0914.pages.dev/api/auth/callback/x。
-5. Cloudflare Turnstile 域名填 gzmetro-live-0914.pages.dev，站点密钥填 TURNSTILE_SITE_KEY，服务端密钥填 TURNSTILE_SECRET。
-6. Resend 需要验证发件域名后使用自己的 EMAIL_FROM；未验证域名时 onboarding@resend.dev 只能测试发送到本人邮箱。
-7. 保存环境变量并重新部署，然后访问 https://gzmetro-live-0914.pages.dev/api/auth/config 确认 providers、turnstile 生效；本机可打开 /api/health 检查 D1。
-
-### 上传顺序
-
-1. 先执行 D1 schema.sql；
-2. 上传更新后的 _worker.js、sync.js、schema.sql、app.js、index.html、style.css、README.md 到 GitHub 仓库根目录（其他数据/图片文件保持不动）；
-3. 在 Cloudflare Pages 设置里配置环境变量和 D1 绑定；当前已关闭邮箱通道（删除 EMAIL_FROM 或 RESEND_API_KEY），登录使用 Google/X；
-4. 重新部署后，用 Google/X 登录一次，确认校正、删班确认框、公开日志、恢复和资料编辑可用。
 
 ## 已知限制
 

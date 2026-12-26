@@ -2978,9 +2978,9 @@ function renderPanel(force) {
       const drop = '<button class="fcDrop pidDrop" type="button" data-dir="' + line.dirs.indexOf(dir) + '" data-express="' + (x.d.express ? '1' : '0') + '" data-trip="' + encodeURIComponent(tripNo) + '" data-dep="' + Number(x.dep).toFixed(3) + '" title="' + (dropGate || '这班不对，删掉') + '"' + (dropGate ? ' disabled' : '') + '>删</button>';
       const exp = x.d.express ? '<span class="pidExp">快车</span>' : '';
       return '<div class="pidRow' + (k === 0 ? ' first' : '') + '">' +
-        '<div class="pidItem"><div class="pidLine"><span class="pidK">' + labelCn + '：</span><span class="pidV">' + val + '</span></div><div class="pidEn">' + labelEn + ' : ' + valEn + '</div></div>' +
-        '<div class="pidItem"><div class="pidLine"><span class="pidK">下一站：</span><span class="pidV">' + nextCn + '</span></div><div class="pidEn">Next station : ' + nextEn + '</div></div>' +
-        '<div class="pidItem"><div class="pidLine"><span class="pidK">开往：</span><span class="pidV">' + x.d.to + '</span>' + exp + '</div><div class="pidEn">Towards : ' + toEn + '</div></div>' +
+        '<div class="pidItem"><div class="pidLine"><span class="pidK">' + labelCn + '：</span><span class="pidV">' + val + '</span></div><div class="pidEn">' + labelEn + ' : <span class="pidEv">' + valEn + '</span></div></div>' +
+        '<div class="pidItem"><div class="pidLine"><span class="pidK">下一站：</span><span class="pidV">' + nextCn + '</span></div><div class="pidEn">Next station : <span class="pidEv">' + nextEn + '</span></div></div>' +
+        '<div class="pidItem"><div class="pidLine"><span class="pidK">开往：</span><span class="pidV">' + x.d.to + '</span>' + exp + '</div><div class="pidEn">Towards : <span class="pidEv">' + toEn + '</span></div></div>' +
         drop +
       '</div>';
     }).join('');
