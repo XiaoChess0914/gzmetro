@@ -1563,10 +1563,12 @@ function renderStatus() {
     return '<div class="saRow"><span class="saLine" style="--c:' + esc(info.color) + '">' + esc(info.name) + '</span>' +
       '<span class="saText">' + esc(x.stateText) + '</span><span class="saWhen">' + esc(statusWhen(x)) + '</span></div>';
   });
-  const noticeRows = activeNotices().slice(0, 5).map((n) =>
-    '<div class="saRow saNotice"><span class="saLine" style="--c:' + esc(lineColor(n.lineName)) + '">' + esc(n.lineName) + '</span>' +
-    '<span class="saText">' + esc((n.station ? n.station + ' ' : '') + noticeLabel(n.effect)) + '</span>' +
-    '<span class="saWhen">' + esc(noticeWhen(n)) + '</span></div>');
+  const noticeRows = activeNotices().slice(0, 5).map((n) => {
+    const detail = n.effect === 'adjust' && n.title ? '<span class="saDetail" title="' + esc(n.title) + '">' + esc(n.title) + '</span>' : '';
+    return '<div class="saRow saNotice"><span class="saLine" style="--c:' + esc(lineColor(n.lineName)) + '">' + esc(n.lineName) + '</span>' +
+      '<span class="saText">' + esc((n.station ? n.station + ' ' : '') + noticeLabel(n.effect)) + '</span>' + detail +
+      '<span class="saWhen">' + esc(noticeWhen(n)) + '</span></div>';
+  });
   const rows = noticeRows.concat(statusRows);
   const noticeLinked = !!(SYNC && SYNC.base);
   const noticePending = noticeLinked && !state.noticesOk && !state.noticesError;
@@ -1610,7 +1612,7 @@ function normalizeNotices(raw) {
   return (Array.isArray(raw) ? raw : []).map((x) => ({
     lineName: String((x && x.lineName) || '').trim(),
     station: String((x && x.station) || '').trim(),
-    effect: ['closed', 'skip', 'suspended'].includes(x && x.effect) ? x.effect : '',
+    effect: ['closed', 'skip', 'suspended', 'adjust'].includes(x && x.effect) ? x.effect : '',
     start: Number(x && x.start) || 0,
     end: Number(x && x.end) || 0,
     title: String((x && x.title) || '').trim(),
@@ -1647,6 +1649,7 @@ function noticeLabel(effect) {
   if (effect === 'closed') return '停止对外服务';
   if (effect === 'skip') return '列车不停站通过';
   if (effect === 'suspended') return '全线中断';
+  if (effect === 'adjust') return '运营调整';
   return '';
 }
 

@@ -846,7 +846,7 @@ async function getStatus(env) {
 }
 
 /* ---------- 官方公告 / 站级效果 ---------- */
-const OFFICIAL_NEWS = 'https://www.gzmtr.com/gywm/xwzx/gsxw.htm';
+const OFFICIAL_NEWS = 'https://www.gzmtr.com/ygwm/xwzx/gsxw/';
 const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const NEWS_HEADERS = {
   'User-Agent': BROWSER_UA,
@@ -1032,7 +1032,7 @@ const FALLBACK_NOTICES = [
 ];
 let noticeCache = { at: 0, data: null };
 
-const NOTICE_KEYWORDS = /停止对外服务|暂停服务|暂停运营|停止服务|关闭|封闭|飞站|不停站通过|越站|中断|延误|恢复|调整/;
+const NOTICE_KEYWORDS = /停止对外服务|暂停服务|暂停运营|停止服务|关闭|封闭|飞站|不停站通过|越站|中断|延误|恢复|调整|压缩|加开|短线|间隔|增运力|延长|提前|马拉松|时刻表|运营调整/;
 const AFFIX_ONLY = /(?:[A-Za-z]口|出入口|出口|入口)/;
 
 function stripHtml(html) {
@@ -1104,7 +1104,9 @@ function dateRangesFromText(text, nowParts) {
 }
 
 function timeWindowFromText(text) {
-  let m = text.match(/(?:每天)?\s*(\d{1,2}):(\d{2})\s*(?:至|到|-|—)\s*(?:运营结束|运营时间结束|末班车|收车)/);
+  let m = text.match(/(?:运营开始|开始运营|首班车?)\s*(?:至|到|-|—)\s*(\d{1,2}):(\d{2})/);
+  if (m) { const end = clockAt(m[1], m[2]); if (end !== null) return { start: 0, end }; }
+  m = text.match(/(?:每天)?\s*(\d{1,2}):(\d{2})\s*(?:至|到|-|—)\s*(?:运营结束|运营时间结束|末班车|收车)/);
   if (m) {
     const start = clockAt(m[1], m[2]);
     if (start !== null) return { start, end: 23 * 60 + 59 };
@@ -1161,7 +1163,15 @@ function getStationIndex(env, request) {
       ['海珠有轨', '海珠有轨1号线'], ['海珠有轨1号线', '海珠有轨1号线'],
       ['黄埔有轨1号线', '黄埔有轨1号线'], ['黄埔有轨2号线', '黄埔有轨2号线'],
       ['南海有轨1号线', '南海有轨1号线'],
+      ['知识城线', '十四号线(知识城)'], ['14号线知识城', '十四号线(知识城)'],
+      ['十四号线知识城', '十四号线(知识城)'], ['3北线', '三北线'], ['三北线', '三北线'],
     ]);
+    for (const line of lines) {
+      const name = String(line.name || '');
+      const code = String(line.code || '');
+      if (/^\d+$/.test(code) && !name.includes('(') && !name.includes('（')) aliases.set(code + '号线', name);
+      if (/^\d+$/.test(code) && name.includes('(')) aliases.set(code + '号线(' + name.slice(name.indexOf('(') + 1).replace(/\)$/, '') + ')', name);
+    }
     for (const [k, v] of lineMap) aliases.set(k, v);
     return { lines, stationMap, lineMap, stationNames, lineNames, aliases };
   });
@@ -1176,8 +1186,24 @@ function stationHits(text, index) {
 
 function lineHits(text, index) {
   const hits = new Set();
-  for (const n of index.lineNames) if (text.includes(n)) hits.add(n);
-  for (const [k, v] of index.aliases) if (text.includes(k)) hits.add(v);
+  let work = String(text || '');
+  const candidates = [];
+  for (const n of index.lineNames) candidates.push([n, n]);
+  for (const [k, v] of index.aliases) candidates.push([k, v]);
+  candidates.sort((a, b) => b[0].length - a[0].length);
+  for (const [k, v] of candidates) {
+    if (!k || !work.includes(k)) continue;
+    hits.add(v);
+    work = work.split(k).join('　');
+  }
+  const alnum = /(\d{1,2})\s*(?:、|,|，|和|及|与|\/)\s*(\d{1,2})\s*号线/g;
+  let m;
+  while ((m = alnum.exec(String(text || '')))) {
+    for (const n of [m[1], m[2]]) {
+      const v = index.aliases.get(n + '号线');
+      if (v) hits.add(v);
+    }
+  }
   return Array.from(hits);
 }
 
@@ -1185,6 +1211,7 @@ function effectFromText(text) {
   if (/(全线|整条线|线路).{0,8}(中断|停运|暂停运营|停止运营)/.test(text) || /(?:中断|停运|暂停运营)/.test(text)) return 'suspended';
   if (/停止对外服务|暂停服务|停止服务|关闭|封闭/.test(text)) return 'closed';
   if (/飞站|不停站通过|越站|不停站/.test(text)) return 'skip';
+  if (/行车间隔|压缩(?:至|到)|加开|增开|短线车|短线|快普车|时刻表|增加上线|增运力|延长运营|提前运营/.test(text)) return 'adjust';
   return '';
 }
 
@@ -1201,13 +1228,42 @@ function parseNoticeDoc(html, url, index, nowParts) {
   const title = noticeTitle(html);
   const text = articleText(html);
   if (!text || !title) return [];
-  if (AFFIX_ONLY.test(text) && !/(停止对外服务|暂停服务|飞站|不停站通过|关闭|封闭)/.test(text)) return [];
+  if (AFFIX_ONLY.test(text) && !/(停止对外服务|暂停服务|飞站|不停站通过|关闭|封闭|行车间隔|加开|短线|增运力)/.test(text)) return [];
   const out = [];
+  const docDates = dateRangesFromText(text, nowParts);
   for (const sentence of splitSentences(text)) {
     const effect = effectFromText(sentence);
     if (!effect) continue;
     const stations = stationHits(sentence, index);
-    const lines = lineHits(sentence, index);
+    const linesSet = new Set(lineHits(sentence, index));
+    if (!linesSet.size && stations.length) {
+      for (const st of stations) for (const ln of (index.stationMap.get(st) || [])) linesSet.add(ln);
+    }
+    const lines = Array.from(linesSet);
+    if (effect === 'adjust') {
+      if (!lines.length) continue;
+      let dates = dateRangesFromText(sentence, nowParts);
+      if (!dates.length) dates = docDates;
+      if (!dates.length) continue;
+      const tw = timeWindowFromText(sentence);
+      const detail = sentence.length > 150 ? sentence.slice(0, 150) : sentence;
+      const fullTitle = title + '：' + detail;
+      for (const rg of dates) {
+        const startDay = dateAt(rg.sy, rg.sm, rg.sd, 0);
+        const endDay = dateAt(rg.ey, rg.em, rg.ed, 0);
+        const days = Math.max(1, Math.min(30, Math.round((endDay - startDay) / 86400000) + 1));
+        for (let k = 0; k < days; k++) {
+          const day = new Date(startDay + k * 86400000 + 8 * 3600 * 1000);
+          const y = day.getUTCFullYear();
+          const mo = day.getUTCMonth() + 1;
+          const dd = day.getUTCDate();
+          const start = dateAt(y, mo, dd, tw.start);
+          const end = dateAt(y, mo, dd, tw.end);
+          for (const ln of lines) out.push({ lineName: ln, station: '', effect, start, end, source: url, title: fullTitle, confidence: 0.85 });
+        }
+      }
+      continue;
+    }
     if (!stations.length && effect !== 'suspended') continue;
     if (!lines.length && stations.length) {
       for (const st of stations) for (const ln of (index.stationMap.get(st) || [])) lines.push(ln);
@@ -1255,11 +1311,13 @@ async function fetchNoticeList(timeoutMs = 4000) {
   while ((m = re.exec(html))) {
     const href = absUrl(m[1], OFFICIAL_NEWS);
     const title = stripHtml(m[2]);
-    if (!href || !href.includes('/info/') || !title || title.length < 6) continue;
-    if (!NOTICE_KEYWORDS.test(title)) continue;
+    if (!href || !title || title.length < 6) continue;
+    const isArticle = /\/ygwm\/xwzx\/gsxw\/\d{6}\/t\d{8}_\d+\.html/.test(href) ||
+      /\/gywm\/xwzx\/gsxw\/\d{6}\//.test(href) || href.includes('/info/');
+    if (!isArticle || !NOTICE_KEYWORDS.test(title)) continue;
     if (links.some((x) => x.href === href)) continue;
     links.push({ href, title });
-    if (links.length >= 8) break;
+    if (links.length >= 12) break;
   }
   return links;
 }
@@ -1280,10 +1338,11 @@ async function aiExtract(env, index, text) {
   const names = index.stationNames.join('、');
   const system = '你是广州地铁公告解析器。只输出 JSON 对象，不要解释。' +
     '从公告中找出受影响的线路、车站、影响类型和起止时间。' +
-    'effect 只能是 closed（停止对外服务）、skip（飞站/不停站通过）、suspended（全线中断）。' +
-    '每一条都必须给出一条 quote：公告正文中能直接找到的原句，句子里要同时出现站名和影响类型。' +
+    'effect 只能是 closed（停止对外服务）、skip（飞站/不停站通过）、suspended（全线中断）、adjust（行车间隔/加开短线/时刻表调整等运营调整）。' +
+    'adjust 可以 station 为空；其余类型必须给出站名。' +
+    '每一条都必须给出一条 quote：公告正文中能直接找到的原句，句子里要同时出现线路名、站名（adjust 可无站名）和影响类型。' +
     '找不到原句就不要输出。输出格式：{"items":[{"lineName":"APM","station":"海心沙","effect":"skip","start":"2026-12-04 18:00","end":"2026-12-14 23:59","quote":"公告原句","confidence":0.9}]}';
-  const user = '站点字典：' + names + '\n公告正文：' + text.slice(0, 6000);
+  const user = '站点字典：' + names + '\n公告正文：' + text.slice(0, 9000);
   const res = await fetchWithTimeout(AI_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + env.DEEPSEEK_API_KEY },
@@ -1305,8 +1364,9 @@ async function aiExtract(env, index, text) {
   for (const x of arr) {
     const st = String(x.station || '').trim();
     const ln = String(x.lineName || '').trim();
-    const effect = ['closed', 'skip', 'suspended'].includes(x.effect) ? x.effect : '';
-    if (!effect || !ln || (effect !== 'suspended' && !index.stationMap.has(st))) continue;
+    const effect = ['closed', 'skip', 'suspended', 'adjust'].includes(x.effect) ? x.effect : '';
+    if (!effect || !ln) continue;
+    if (effect !== 'suspended' && effect !== 'adjust' && !index.stationMap.has(st)) continue;
     const start = Date.parse(String(x.start || '').replace(' ', 'T') + '+08:00');
     const end = Date.parse(String(x.end || '').replace(' ', 'T') + '+08:00');
     if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
@@ -1315,12 +1375,14 @@ async function aiExtract(env, index, text) {
     const quote = String(x.quote || '').trim();
     const norm = (s) => String(s).replace(/\s+/g, '');
     if (quote.length < 4 || !norm(text).includes(norm(quote))) continue;
-    if (effect !== 'suspended' && !quote.includes(st)) continue;
+    if (effect !== 'suspended' && effect !== 'adjust' && !quote.includes(st)) continue;
     const effectOk = effect === 'closed'
       ? /停止对外服务|暂停服务|关闭|封闭/.test(quote)
-      : effect === 'skip' ? /飞站|不停站通过|越站|不停站/.test(quote) : /中断|停运|暂停运营/.test(quote);
+      : effect === 'skip' ? /飞站|不停站通过|越站|不停站/.test(quote)
+      : effect === 'adjust' ? /行车间隔|压缩|加开|增开|短线|时刻表|增运力|延长|提前/.test(quote)
+      : /中断|停运|暂停运营/.test(quote);
     if (!effectOk) continue;
-    out.push({ lineName: line, station: st, effect, start, end, source: 'ai', title: 'AI 解析', quote, confidence: Math.min(0.6, Number(x.confidence) || 0.5) });
+    out.push({ lineName: line, station: effect === 'adjust' ? '' : st, effect, start, end, source: 'ai', title: 'AI 解析', quote, confidence: Math.min(0.6, Number(x.confidence) || 0.5) });
   }
   return { items: out, used: true };
 }
@@ -1371,18 +1433,24 @@ async function writeNoticesToDb(env, items) {
 }
 
 function cleanNoticeItems(items) {
+  const seen = new Set();
   return (Array.isArray(items) ? items : []).map((x) => ({
     lineName: String((x && x.lineName) || '').trim(),
     station: String((x && x.station) || '').trim(),
-    effect: ['closed', 'skip', 'suspended'].includes(x && x.effect) ? x.effect : '',
+    effect: ['closed', 'skip', 'suspended', 'adjust'].includes(x && x.effect) ? x.effect : '',
     start: Number(x && x.start) || 0,
     end: Number(x && x.end) || 0,
     title: String((x && x.title) || '').trim(),
     source: String((x && x.source) || '').trim(),
     confidence: Number(x && x.confidence) || 0,
-  })).filter((x) => x.lineName && x.effect && x.start && x.end && x.end > Date.now() - 6 * 3600 * 1000)
-    .sort((a, b) => a.start - b.start)
-    .slice(0, 40);
+  })).filter((x) => {
+    if (!x.lineName || !x.effect || !x.start || !x.end || x.end <= Date.now() - 6 * 3600 * 1000) return false;
+    const key = [x.lineName, x.station, x.effect, x.start, x.end, x.title].join('|');
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  }).sort((a, b) => a.start - b.start)
+    .slice(0, 60);
 }
 
 async function crawlViaRelay(env) {
@@ -1436,14 +1504,11 @@ async function crawlNotices(env, request) {
   let aiUsed = false;
   let aiError = '';
   if (!items.length && env.DEEPSEEK_API_KEY) {
-    const status = await fetchStatusItems(env);
-    if (status.ok && status.items.length) {
-      const text = links.map((x) => x.title).join('\n') + '\n' + details.filter(Boolean).map((h) => stripHtml(h)).join('\n');
-      const ai = await aiExtract(env, index, text);
-      aiUsed = ai.used;
-      aiError = ai.error || '';
-      items.push(...ai.items);
-    }
+    const text = links.map((x) => x.title).join('\n') + '\n' + details.filter(Boolean).map((h) => articleText(h)).join('\n');
+    const ai = await aiExtract(env, index, text);
+    aiUsed = ai.used;
+    aiError = ai.error || '';
+    items.push(...ai.items);
   }
   const clean = cleanNoticeItems(items);
   return { items: clean, links: links.length, detailRows, listError, aiUsed, aiError };

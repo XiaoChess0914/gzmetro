@@ -118,6 +118,7 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
 .saRow{display:flex;align-items:center;gap:7px;padding:3px 0;border-top:1px dashed var(--line);font-size:11px;line-height:1.4}
 .saLine{flex:0 0 auto;background:var(--c);color:#fff;padding:1px 5px;border-radius:2px;font-size:9px;font-weight:800;white-space:nowrap}
 .saText{flex:0 0 auto;color:var(--txt);font-weight:700}
+.saDetail{flex:1 1 auto;min-width:0;color:var(--dim);font-size:10px;font-weight:400;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .saWhen{color:var(--dim);font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .saNormal{font-size:10.5px;color:var(--dim);padding:2px 0 1px}
 
