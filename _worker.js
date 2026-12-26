@@ -846,7 +846,7 @@ async function getStatus(env) {
 }
 
 /* ---------- 官方公告 / 站级效果 ---------- */
-const OFFICIAL_NEWS = 'https://www.gzmtr.com/ygwm/xwzx/gsxw/';
+const OFFICIAL_NEWS = 'https://www.gzmtr.com/gywm/xwzx/gsxw.htm';
 const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const NEWS_HEADERS = {
   'User-Agent': BROWSER_UA,
@@ -1032,7 +1032,7 @@ const FALLBACK_NOTICES = [
 ];
 let noticeCache = { at: 0, data: null };
 
-const NOTICE_KEYWORDS = /停止对外服务|暂停服务|暂停运营|停止服务|关闭|封闭|飞站|不停站通过|越站|中断|延误|恢复|调整|压缩|加开|短线|间隔|增运力|延长|提前|马拉松|时刻表|运营调整/;
+const NOTICE_KEYWORDS = /停止对外服务|暂停服务|暂停运营|停止服务|关闭|封闭|飞站|不停站通过|越站|中断|延误|恢复|调整|压缩|加开|短线|间隔|增运力|延长|提前|提早|首班|末班|马拉松|广马|时刻表|运营调整/;
 const AFFIX_ONLY = /(?:[A-Za-z]口|出入口|出口|入口)/;
 
 function stripHtml(html) {
@@ -1106,6 +1106,8 @@ function dateRangesFromText(text, nowParts) {
 function timeWindowFromText(text) {
   let m = text.match(/(?:运营开始|开始运营|首班车?)\s*(?:至|到|-|—)\s*(\d{1,2}):(\d{2})/);
   if (m) { const end = clockAt(m[1], m[2]); if (end !== null) return { start: 0, end }; }
+  m = text.match(/(?:提早|提前)(?:至|到)\s*(\d{1,2}):(\d{2})/);
+  if (m) { const start = clockAt(m[1], m[2]); if (start !== null) return { start, end: 23 * 60 + 59 }; }
   m = text.match(/(?:每天)?\s*(\d{1,2}):(\d{2})\s*(?:至|到|-|—)\s*(?:运营结束|运营时间结束|末班车|收车)/);
   if (m) {
     const start = clockAt(m[1], m[2]);
@@ -1184,6 +1186,13 @@ function stationHits(text, index) {
   return Array.from(hits);
 }
 
+function resolveNoticeLine(token, index) {
+  if (!token) return '';
+  if (index.aliases.has(token)) return index.aliases.get(token);
+  if (index.lineNames.includes(token)) return token;
+  return '';
+}
+
 function lineHits(text, index) {
   const hits = new Set();
   let work = String(text || '');
@@ -1196,12 +1205,17 @@ function lineHits(text, index) {
     hits.add(v);
     work = work.split(k).join('　');
   }
-  const alnum = /(\d{1,2})\s*(?:、|,|，|和|及|与|\/)\s*(\d{1,2})\s*号线/g;
-  let m;
-  while ((m = alnum.exec(String(text || '')))) {
-    for (const n of [m[1], m[2]]) {
-      const v = index.aliases.get(n + '号线');
-      if (v) hits.add(v);
+  const raw = String(text || '');
+  for (const re of [
+    /(\d{1,2})\s*(?:、|,|，|和|及|与|\/)\s*(\d{1,2})\s*号线/g,
+    /([一二三四五六七八九十]{1,2})\s*(?:、|,|，|和|及|与|\/)\s*([一二三四五六七八九十]{1,2})\s*号线/g,
+  ]) {
+    let m;
+    while ((m = re.exec(raw))) {
+      for (const n of [m[1], m[2]]) {
+        const v = resolveNoticeLine(n + '号线', index);
+        if (v) hits.add(v);
+      }
     }
   }
   return Array.from(hits);
@@ -1211,13 +1225,21 @@ function effectFromText(text) {
   if (/(全线|整条线|线路).{0,8}(中断|停运|暂停运营|停止运营)/.test(text) || /(?:中断|停运|暂停运营)/.test(text)) return 'suspended';
   if (/停止对外服务|暂停服务|停止服务|关闭|封闭/.test(text)) return 'closed';
   if (/飞站|不停站通过|越站|不停站/.test(text)) return 'skip';
-  if (/行车间隔|压缩(?:至|到)|加开|增开|短线车|短线|快普车|时刻表|增加上线|增运力|延长运营|提前运营/.test(text)) return 'adjust';
+  if (/行车间隔|压缩(?:至|到)|加开|增开|短线车|短线|快普车|时刻表|增加上线|增运力|延长运营|提前运营|提早|首班车|末班车/.test(text)) return 'adjust';
   return '';
+}
+
+function compactNoticeText(text) {
+  return String(text || '')
+    .replace(/(\d)\s+(?=\d)/g, '$1')
+    .replace(/(\d{1,2})\s*月\s*(\d{1,2})\s*日/g, '$1月$2日')
+    .replace(/(\d{1,2})\s*:\s*(\d{2})/g, '$1:$2')
+    .replace(/(\d)\s+(?=年|月|日)/g, '$1');
 }
 
 function articleText(html) {
   const i = String(html || '').indexOf('id="vsb_content"');
-  return stripHtml(i >= 0 ? String(html).slice(i) : html);
+  return compactNoticeText(stripHtml(i >= 0 ? String(html).slice(i) : html));
 }
 
 function splitSentences(text) {
@@ -1298,13 +1320,39 @@ function parseNoticeDoc(html, url, index, nowParts) {
   return out;
 }
 
-async function fetchNoticeList(timeoutMs = 4000) {
-  const res = await fetchWithTimeout(OFFICIAL_NEWS, {
+function jinaNewsUrl(url) {
+  return 'https://r.jina.ai/' + String(url || '').replace(/^https?:\/\//, 'http://');
+}
+
+async function fetchNewsHtml(url, timeoutMs, cacheTtl) {
+  const opts = {
     headers: NEWS_HEADERS,
-    cf: { cacheTtl: 120, cacheEverything: true },
-  }, timeoutMs);
-  if (!res.ok) throw new Error('公告列表 ' + res.status);
-  const html = await res.text();
+    cf: { cacheTtl, cacheEverything: true },
+  };
+  let firstError = null;
+  try {
+    const res = await fetchWithTimeout(url, opts, timeoutMs);
+    if (res.ok) return await res.text();
+    firstError = new Error('公告列表 ' + res.status);
+  } catch (err) {
+    firstError = err;
+  }
+  try {
+    const res = await fetchWithTimeout(jinaNewsUrl(url), {
+      headers: Object.assign({}, NEWS_HEADERS, { 'X-Return-Format': 'html' }),
+      cf: { cacheTtl, cacheEverything: true },
+    }, timeoutMs);
+    if (res.ok) return await res.text();
+    throw new Error('公告代理 ' + res.status);
+  } catch (err) {
+    const directMsg = String(firstError && firstError.message || firstError || '');
+    const proxyMsg = String(err && err.message || err || '');
+    throw new Error('直连 ' + directMsg + '；代理 ' + proxyMsg);
+  }
+}
+
+async function fetchNoticeList(timeoutMs = 4000) {
+  const html = await fetchNewsHtml(OFFICIAL_NEWS, timeoutMs, 120);
   const links = [];
   const re = /<a[^>]+href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
   let m;
@@ -1324,12 +1372,7 @@ async function fetchNoticeList(timeoutMs = 4000) {
 
 async function fetchNoticeDetail(item, timeoutMs = 2500) {
   try {
-    const res = await fetchWithTimeout(item.href, {
-      headers: NEWS_HEADERS,
-      cf: { cacheTtl: 300, cacheEverything: true },
-    }, timeoutMs);
-    if (!res.ok) return null;
-    return await res.text();
+    return await fetchNewsHtml(item.href, timeoutMs, 300);
   } catch { return null; }
 }
 
