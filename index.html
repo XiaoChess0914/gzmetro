@@ -21,7 +21,7 @@
   } catch (e) {}
 })();
 </script>
-<link rel="stylesheet" href="style.css?v=20261226a">
+<link rel="stylesheet" href="style.css?v=20261226b">
 </head>
 <body>
 <header class="top">
@@ -42,6 +42,7 @@
     </div>
     <button class="ghostBtn deskOnly" data-tool="time" title="自定义时刻回放或预测">时刻</button>
     <button class="ghostBtn deskOnly" data-tool="net" title="广州地铁线网示意图">线网</button>
+    <button id="logBtn" class="ghostBtn logBtn" type="button" title="公开操作日志">日志</button>
     <button id="authBtn" class="ghostBtn authBtn" type="button" hidden>登录</button>
     <button id="speedBtn" class="ghostBtn" title="倍速设置">1×</button>
     <button id="fsBtn" class="ghostBtn round deskOnly" title="全屏（隐藏浏览器栏）" aria-label="全屏">⤢</button>
@@ -67,6 +68,7 @@
   <label class="mbLine"><span>线路</span><select id="lineSelect" aria-label="选择线路"></select></label>
   <button class="ghostBtn" data-tool="net">线网图</button>
   <button class="ghostBtn" data-tool="time">时刻</button>
+  <button id="mobileLogBtn" class="ghostBtn" type="button">日志</button>
   <button class="ghostBtn" data-tool="fs">全屏</button>
 </div>
 
@@ -173,13 +175,13 @@
     <h2>列车会停站吗</h2>
     <p>会。中间站按 20–25 秒停站处理，起点站待发约 1 分 36 秒；停站时列车固定在站上，点开 tooltip 会显示“停站中 · 约 N 秒后发车”或“起点站停站中”。终点站到达显示“已到站”，起点站待发显示“始发”，两者是两列不同的车。快车只在停靠站停，跳停站直接通过；公告飞站按“计划停站 + 制动/加速估算”扣时间，列车在飞站站不停车，通过速度按区间计划峰值推算。</p>
     <h2>到站预报怎么读</h2>
-    <p>站点名下方是到站预报：按上行、下行分成两个板块，每个板块单独列出该方向未来三班，显示快车标记、倒计时和到站钟点。第一行是最近一班，左侧有红线标记；起点站待发的车标“始发”，终点站到达的车标“已到站”。快车和普通车在同一站前后不到 1 分钟到站时，仍各自保留一行，行首标“快车/普通车”；到站钟点会显示到秒。若两班只差几秒，且其中一班最后一跳的速度明显超出物理上限，程序会把它当作源数据拼接错误，截掉那个错误终点，不让它进入预报。如果地图上有一列快车停在站里，先看它的方向，再看同方向那个板块。如果某一班明显不对，点该行右侧的“删”，这班会从地图和预报里隐藏；本机删班当天有效，开了共享会同步给其他访客，当天有效。</p>
+    <p>站点名下方是到站预报：按上行、下行分成两个板块，每个板块单独列出该方向未来三班，显示快车标记、倒计时和到站钟点。第一行是最近一班，左侧有红线标记；起点站待发的车标“始发”，终点站到达的车标“已到站”。快车和普通车在同一站前后不到 1 分钟到站时，仍各自保留一行，行首标“快车/普通车”；到站钟点会显示到秒。若两班只差几秒，且其中一班最后一跳的速度明显超出物理上限，程序会把它当作源数据拼接错误，截掉那个错误终点，不让它进入预报。如果地图上有一列快车停在站里，先看它的方向，再看同方向那个板块。如果某一班明显不对，点该行右侧的“删”，确认后这班会从地图和预报里隐藏，并写入公开日志；删错了可以在第二天及以后从日志里恢复，恢复只对原服务日生效，任何登录用户都能恢复别人删掉的车次。</p>
     <h2>实际校正怎么用</h2>
-    <p>看到站预报后，在右侧“实际校正”里选方向，再选“接下来 3 班”中的具体一班，填它还有几分钟，点“重算”。列表会标出普通车/快车和预计到站（或始发发车）时间；勾“只看快车”可以只列快车。快捷按钮 0/1/2/3/5/10 可以直接填分钟，0 表示已经到站。程序把选中那一班的模型到站时间对齐到你填的分钟，并把该类型今天这班及之后的班次整体平移；该站倒计时从这班开始，到站早于这班的同类型列车会从地图上隐去，发车早但到站晚的慢车仍保留。没开共享时只影响本机当前线路的今天，换线或第二天自动失效；开了共享会同步给其他访客。它是一次观测修正，不会变成实时定位，也不能还原区间里的逐段晚点。删班是另一件事：它不平移时间，只把这一班从推演里去掉；删错了，刷新页面不会恢复本机记录，只能等第二天，或换一个没有删班记录的浏览器。</p>
+    <p>看到站预报后，在右侧“实际校正”里选方向，再选“接下来 3 班”中的具体一班，填它还有几分钟，点“重算”。列表会标出普通车/快车和预计到站（或始发发车）时间；勾“只看快车”可以只列快车。快捷按钮 0/1/2/3/5/10 可以直接填分钟，0 表示已经到站。程序把选中那一班的模型到站时间对齐到你填的分钟，并把该类型今天这班及之后的班次整体平移；该站倒计时从这班开始，到站早于这班的同类型列车会从地图上隐去，发车早但到站晚的慢车仍保留。没开共享时只影响本机当前线路的今天，换线或第二天自动失效；开了共享会同步给其他访客。它是一次观测修正，不会变成实时定位，也不能还原区间里的逐段晚点。删班是另一件事：它不平移时间，只把这一班从推演里去掉；删除、校正和恢复都会进入公开操作日志（头像、昵称、打码邮箱、时间、线路、方向、站点/车次和操作内容），删错了可在日志里恢复，恢复只对原服务日生效。</p>
     <h2>共享校正怎么同步</h2>
-    <p>如果配置了 Cloudflare Pages 共享服务，点“重算”后会把“模型到站时间”和“到站预报实际分钟”的差值提交到服务端；服务端按同一条线、同一方向、最近 45 分钟内的报告取中位数，其他访客打开页面会自动拉到这个平移量。共享服务只保存线路、方向、站点编号、时间差和匿名 IP 哈希，不保存原始 IP；同一 IP 一分钟最多提交 3 条。没配置共享服务时，校正只写本机 localStorage，别人看不到。</p>
+    <p>如果配置了 Cloudflare Pages 共享服务，点“重算”后会把“模型到站时间”和“到站预报实际分钟”的差值提交到服务端；服务端按同一条线、同一方向、最近 45 分钟内的报告取中位数，其他访客打开页面会自动拉到这个平移量。共享服务只保存线路、方向、站点编号、时间差和匿名 IP 哈希，不保存原始 IP；同一 IP 一分钟最多提交 3 条。实际校正、删班和恢复都会追加到公开日志，日志只显示操作者的头像、昵称和打码邮箱（前 2 位***@域名，例如 yo***@gmail.com），不公开完整邮箱、IP 或 clientId。登录后可以在登录弹窗里修改昵称和头像。没配置共享服务时，校正只写本机 localStorage，别人看不到。</p>
     <h2>登录和校正权限</h2>
-    <p>浏览地图、列车推演和到站预报不需要登录。提交“实际校正”和删班需要使用 Google、X 登录，或使用邮箱验证码登录（邮箱会收到 6 位验证码，10 分钟内有效）。登录发码和写入操作会经过 Cloudflare Turnstile 人机验证。登录状态保存在本站的 HttpOnly Cookie 里，30 天有效。GitHub Pages 备用站是只读的，写操作请到主站 <b>gzmetro-live-0914.pages.dev</b> 登录后使用。管理员在 Cloudflare Pages 环境变量中配置 OAuth、Resend 邮件和 Turnstile 密钥，密钥不会下发到浏览器。</p>
+    <p>浏览地图、列车推演、到站预报和公开日志不需要登录。提交“实际校正”、删班、恢复删班以及修改昵称头像需要先登录：Google / X 使用 OAuth 登录；站点开启邮箱登录时也可以收 6 位邮箱验证码。写入操作会经过 Cloudflare Turnstile 人机验证。登录状态保存在本站的 HttpOnly Cookie 里，30 天有效。公开日志只显示头像、昵称和打码邮箱（前 2 位***@域名），完整邮箱只在本人的账号资料里可见，日志接口不返回 IP 或 clientId。GitHub Pages 备用站是只读的，写操作请到主站 <b>gzmetro-live-0914.pages.dev</b> 登录后使用。管理员在 Cloudflare Pages 环境变量中配置 OAuth、邮件和 Turnstile 密钥，密钥不会下发到浏览器。</p>
     <h2>快车怎么处理</h2>
     <p>有逐班图的线路直接使用抓取到的实际车次（车次号带 K 的是快车），快车只在停靠站进入倒计时，跳停站不显示；短交路也会显示自己的真实终点。14、21 号线的快车停站与班次来自这份实际运行图；18 号线工作日也用它，周末快车按 2025-04-19 起周六日使用的公开快车表补回。同一站前后不到 1 分钟到站的快车和普通车各自保留一行，行首标清车种；到站时间接近时显示到秒。抓取图里个别短交路车次被错误拼上终点，最后一跳明显超速，程序会截掉该终点，不发明到站时间。周末也按工作日排：有逐班图的线路继续用工作日图；6 条无图线路用工作日首末班和发车间隔，不再单独按周末间隔。</p>
     <h2>箭头怎么看</h2>
@@ -205,9 +207,21 @@
   <div class="modalCard smallModal authCard">
     <button id="authClose" class="ghostBtn round close" title="关闭">×</button>
     <h2>登录</h2>
-    <p id="authIntro" class="modalNote">登录后可以提交实际校正和删班。Google / X 使用 OAuth 登录；邮箱会收到 6 位验证码。地图和到站预报浏览不需要登录。</p>
+    <p id="authIntro" class="modalNote">登录后可以提交实际校正、删班、恢复删班，并修改昵称和头像。Google / X 使用 OAuth 登录；站点开启邮箱登录时也可用邮箱 6 位验证码。地图、到站预报和公开日志浏览不需要登录。</p>
     <div id="authLogged" hidden>
-      <p class="authWho">当前账号：<b id="authUserName">--</b></p>
+      <p class="authWho">当前账号：<b id="authUserName">--</b> <span id="authUserEmail" class="authMini"></span></p>
+      <div class="authProfile">
+        <div class="fieldRow"><label for="profileName">昵称</label><input id="profileName" type="text" maxlength="24" placeholder="1–24 个字符"></div>
+        <div class="profileAvatarLine">
+          <img id="profileAvatar" class="avatarPreview" alt="头像">
+          <label class="ghostBtn fileBtn" for="profileAvatarFile">选择头像</label>
+          <input id="profileAvatarFile" type="file" accept="image/png,image/jpeg,image/webp" hidden>
+          <button id="profileAvatarReset" class="ghostBtn" type="button">默认头像</button>
+        </div>
+        <div id="profileTurnstile" class="turnstileBox" hidden></div>
+        <div class="modalActions"><button id="profileSave" class="primaryBtn" type="button">保存资料</button></div>
+        <p id="profileNote" class="authNote"></p>
+      </div>
       <div class="modalActions"><button id="authLogout" class="ghostBtn" type="button">退出登录</button></div>
     </div>
     <div id="authLoginBox">
@@ -226,6 +240,45 @@
       </div>
     </div>
     <p id="authNote" class="authNote"></p>
+  </div>
+</div>
+
+<div id="logModal" class="modal logModal" hidden>
+  <div class="modalCard logCard">
+    <button id="logClose" class="ghostBtn round close" title="关闭">×</button>
+    <div class="logHead">
+      <div>
+        <h2>公开操作日志</h2>
+        <p class="modalNote">记录校正、删班和恢复；时间倒序。日志只追加，邮箱已打码。</p>
+      </div>
+      <div class="logFilters">
+        <select id="logLine" aria-label="按线路筛选"><option value="">全部线路</option></select>
+        <select id="logAction" aria-label="按操作筛选">
+          <option value="">全部操作</option>
+          <option value="correction">校正</option>
+          <option value="drop">删班</option>
+          <option value="restore">恢复</option>
+        </select>
+      </div>
+    </div>
+    <div id="logList" class="logList"></div>
+    <div class="logFoot">
+      <button id="logMore" class="ghostBtn" type="button" hidden>加载更多</button>
+      <span id="logEmpty" class="modalNote" hidden>暂无日志</span>
+    </div>
+    <div id="logTurnstile" class="turnstileBox" hidden></div>
+    <p id="logNote" class="authNote"></p>
+  </div>
+</div>
+
+<div id="confirmModal" class="modal confirmModal" hidden>
+  <div class="modalCard smallModal confirmCard">
+    <h2 id="confirmTitle">确认删除</h2>
+    <p id="confirmText" class="modalNote"></p>
+    <div class="modalActions">
+      <button id="confirmCancel" class="ghostBtn" type="button">取消</button>
+      <button id="confirmOk" class="primaryBtn dangerBtn" type="button">删除这班</button>
+    </div>
   </div>
 </div>
 
@@ -291,6 +344,6 @@
 
 <script src="sync-config.js"></script>
 <script src="sync.js"></script>
-<script src="app.js?v=20261226a"></script>
+<script src="app.js?v=20261226b"></script>
 </body>
 </html>

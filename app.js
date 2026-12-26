@@ -83,7 +83,20 @@ const state = {
   turnstileSiteKey: '',
   turnstileWrite: null,
   turnstileLogin: null,
-  turnstileTokens: { write: '', login: '' },
+  turnstileProfile: null,
+  turnstileLog: null,
+  turnstileTokens: { write: '', login: '', profile: '', log: '' },
+  profileUser: null,
+  profileAvatarData: '',
+  profileAvatarReset: false,
+  logEvents: [],
+  logHasMore: false,
+  logNextBefore: null,
+  logLine: '',
+  logAction: '',
+  logLoading: false,
+  logSeq: 0,
+  confirmResolver: null,
 };
 
 const depCache = new Map();
@@ -107,11 +120,18 @@ function loadTurnstileScript() {
   return loadTurnstileScript._p;
 }
 function turnstileEl(kind) {
-  return $('#' + (kind === 'login' ? 'authTurnstile' : 'calibTurnstile'));
+  const map = { login: 'authTurnstile', write: 'calibTurnstile', profile: 'profileTurnstile', log: 'logTurnstile' };
+  return $('#' + (map[kind] || 'calibTurnstile'));
+}
+function turnstileStateKey(kind) {
+  if (kind === 'login') return 'turnstileLogin';
+  if (kind === 'profile') return 'turnstileProfile';
+  if (kind === 'log') return 'turnstileLog';
+  return 'turnstileWrite';
 }
 function mountTurnstileWidget(kind) {
   if (typeof window === 'undefined' || !window.turnstile || !state.turnstileSiteKey) return;
-  const key = kind === 'login' ? 'turnstileLogin' : 'turnstileWrite';
+  const key = turnstileStateKey(kind);
   if (state[key] != null) return;
   const el = turnstileEl(kind);
   if (!el) return;
@@ -120,7 +140,7 @@ function mountTurnstileWidget(kind) {
     const id = window.turnstile.render(el, {
       sitekey: state.turnstileSiteKey,
       theme: 'auto',
-      size: kind === 'login' ? 'normal' : 'compact',
+      size: kind === 'write' ? 'compact' : 'normal',
       callback: (token) => { state.turnstileTokens[kind] = token || ''; },
       'expired-callback': () => { state.turnstileTokens[kind] = ''; },
       'error-callback': () => { state.turnstileTokens[kind] = ''; },
@@ -129,8 +149,9 @@ function mountTurnstileWidget(kind) {
   } catch (e) {}
 }
 function resetTurnstile(kind) {
+  if (!state.turnstileTokens) state.turnstileTokens = {};
   state.turnstileTokens[kind] = '';
-  const key = kind === 'login' ? 'turnstileLogin' : 'turnstileWrite';
+  const key = turnstileStateKey(kind);
   if (typeof window !== 'undefined' && window.turnstile && state[key] != null) {
     try { window.turnstile.reset(state[key]); } catch (e) {}
   }
@@ -145,7 +166,7 @@ function showCalibMessage(msg) {
   const note = $('#calibNote');
   if (note) note.textContent = msg;
 }
-function renderAuthModal() {
+function renderAuthModal(forceProfile) {
   const user = state.user;
   const logged = $('#authLogged');
   const box = $('#authLoginBox');
@@ -153,6 +174,19 @@ function renderAuthModal() {
   if (box) box.hidden = !!user;
   const nameEl = $('#authUserName');
   if (nameEl) nameEl.textContent = user ? (user.name || '已登录') : '--';
+  const emailEl = $('#authUserEmail');
+  if (emailEl) emailEl.textContent = user ? (user.email || '未提供邮箱') : '';
+  if (user && (forceProfile || state.profileUser !== user.id)) {
+    state.profileUser = user.id;
+    state.profileAvatarData = '';
+    state.profileAvatarReset = false;
+    const pf = $('#profileName');
+    if (pf) pf.value = user.name || '';
+  }
+  const pAvatar = $('#profileAvatar');
+  if (pAvatar && user) {
+    pAvatar.src = state.profileAvatarData || (state.profileAvatarReset ? 'logo-full.png' : (user.avatar || 'logo-full.png'));
+  }
   const cfg = state.authConfig || {};
   const providers = cfg.providers || {};
   const g = $('#authGoogle'), x = $('#authX');
@@ -164,6 +198,8 @@ function renderAuthModal() {
   if (send) send.disabled = !emailOk;
   if (code) code.disabled = !emailOk;
   if (verify) verify.disabled = !emailOk;
+  const emailSec = $('#authEmailSection');
+  if (emailSec) emailSec.hidden = !emailOk;
   const pNote = $('#authProviderNote');
   if (pNote) {
     if (!state.authReady) pNote.textContent = '登录配置加载中…';
@@ -177,7 +213,14 @@ function renderAuthModal() {
   }
   const tv = $('#authTurnstile');
   if (tv) {
-    tv.hidden = !(state.turnstileSiteKey && state.authConfig && state.authConfig.turnstile);
+    tv.hidden = !(state.turnstileSiteKey && state.authConfig && state.authConfig.turnstile && !user);
+  }
+  const pTv = $('#profileTurnstile');
+  const showProfileTv = !!(user && state.turnstileSiteKey && state.authConfig && state.authConfig.turnstile);
+  if (pTv) {
+    pTv.hidden = !showProfileTv;
+    const am = $('#authModal');
+    if (showProfileTv && (!am || !am.hidden)) mountTurnstileWidget('profile');
   }
   const note = $('#authNote');
   if (note && state.authError) note.textContent = state.authError;
@@ -223,9 +266,13 @@ async function initAuth() {
   renderCalib();
 }
 function openAuthModal() {
-  renderAuthModal();
+  renderAuthModal(true);
   showModal('#authModal');
-  if (state.turnstileSiteKey) loadTurnstileScript().then((ok) => { if (ok) mountTurnstileWidget('login'); });
+  if (state.turnstileSiteKey) loadTurnstileScript().then((ok) => {
+    if (!ok) return;
+    if (isLoggedIn()) mountTurnstileWidget('profile');
+    else mountTurnstileWidget('login');
+  });
 }
 function authOpenProvider(provider) {
   if (!SYNC || typeof SYNC.loginUrl !== 'function') { setAuthNote('登录服务未加载'); return; }
@@ -281,11 +328,350 @@ async function authVerifyEmailCode() {
 async function authLogout() {
   try { if (SYNC && SYNC.logout) await SYNC.logout(); } catch (e) {}
   state.user = null;
+  state.profileUser = null;
+  state.profileAvatarData = '';
+  state.profileAvatarReset = false;
   state.authError = '';
   refreshAuthUI();
   renderAuthModal();
   if (state.line) refreshRemote();
   renderCalib();
+}
+
+function setProfileNote(msg) {
+  const n = $('#profileNote');
+  if (n) n.textContent = msg || '';
+}
+function setLogNote(msg) {
+  const n = $('#logNote');
+  if (n) n.textContent = msg || '';
+}
+function escLog(value) {
+  return String(value == null ? '' : value).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function safeLogAvatar(url) {
+  const s = String(url || '');
+  if (/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/i.test(s) && s.length <= 76000) return s;
+  if (/^https:\/\/(?:lh3\.googleusercontent\.com|pbs\.twimg\.com)\//i.test(s)) return s;
+  return 'logo-full.png';
+}
+function formatLogTime(ms) {
+  const n = Number(ms) || 0;
+  if (!n) return '';
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
+    }).formatToParts(new Date(n));
+    const o = {};
+    for (const p of parts) if (p.type !== 'literal') o[p.type] = p.value;
+    return o.month + '-' + o.day + ' ' + o.hour + ':' + o.minute;
+  } catch { return new Date(n).toLocaleString(); }
+}
+function logActionLabel(action) {
+  return action === 'correction' ? '校正' : (action === 'drop' ? '删班' : (action === 'restore' ? '恢复' : String(action || '')));
+}
+function eventLineName(ev) {
+  const lines = (state.data && state.data.lines) || [];
+  const l = lines.find((x) => String(x.id) === String(ev && ev.lineId));
+  return (l && l.name) || (ev && ev.lineName) || ('线路 ' + ((ev && ev.lineId) || ''));
+}
+function logEventDesc(ev) {
+  const action = String(ev && ev.action || '');
+  const dep = Number(ev && ev.dep);
+  const trip = (ev && ev.tripNo) || '';
+  if (action === 'correction') {
+    const sh = Number(ev.shift);
+    const rs = Number(ev.resultShift);
+    const cnt = Number(ev.resultCount) || 0;
+    return '实际 ' + Number(ev.actualMin) + ' 分钟 · 模型 ' + Number(ev.baseEta) + ' 分钟' +
+      ' · 偏移 ' + (sh >= 0 ? '+' : '') + sh.toFixed(1) + ' 分' +
+      ' · 聚合 ' + (rs >= 0 ? '+' : '') + rs.toFixed(1) + ' 分（' + cnt + ' 条）' +
+      (trip ? ' · 车次 ' + trip : '');
+  }
+  if (action === 'drop') {
+    return '车次 ' + (trip || '—') + (Number.isFinite(dep) && dep > 0 ? ' · 发车 ' + fmtHM(dep) : '');
+  }
+  if (action === 'restore') {
+    return '车次 ' + (trip || '—') + (ev && ev.refEventId ? ' · 已恢复记录 #' + ev.refEventId : '');
+  }
+  return '';
+}
+function renderLogList() {
+  const list = $('#logList');
+  if (!list) return;
+  const items = state.logEvents || [];
+  if (state.logLoading && !items.length) {
+    list.innerHTML = '<div class="logEmpty">加载中…</div>';
+  } else if (!items.length) {
+    list.innerHTML = '<div class="logEmpty">暂无日志</div>';
+  } else {
+    const gate = writeGate('恢复');
+    const disAuth = backupReadOnly() || (authRequired() && !state.authReady);
+    list.innerHTML = items.map((ev) => {
+      const actor = (ev && ev.actor) || {};
+      const action = String(ev && ev.action || '');
+      const canRestore = action === 'drop' && !ev.restored;
+      const av = safeLogAvatar(actor.avatar);
+      const mail = actor.maskedEmail ? '<span class="logMail">' + escLog(actor.maskedEmail) + '</span>' : '';
+      const lineName = eventLineName(ev);
+      const dir = ev.dirName || ev.dirTo || '';
+      const station = ev.stationName || '';
+      const serviceDate = ev.serviceDate || '';
+      const desc = logEventDesc(ev);
+      const restoreBtn = canRestore
+        ? '<button class="ghostBtn logRestore" type="button" data-event="' + escLog(ev.id) + '"' +
+          (disAuth ? ' disabled' : '') + ' title="' + escLog(gate || '恢复这班') + '">恢复</button>'
+        : '';
+      return '<article class="logItem" data-action="' + escLog(action) + '">' +
+        '<img class="logAvatar" src="' + escLog(av) + '" alt="头像">' +
+        '<div class="logBody">' +
+          '<div class="logTop"><span class="logWho">' + escLog(actor.name || '用户') + '</span>' +
+          mail + '<span class="logWhen">' + escLog(formatLogTime(ev.createdAt)) + '</span></div>' +
+          '<div class="logLine"><span class="logAct ' + escLog(action) + '">' + escLog(logActionLabel(action)) + '</span>' +
+          escLog(lineName) + ' · 往 ' + escLog(dir) + ' · ' + escLog(station) +
+          (ev.express ? ' · 快车' : '') + (serviceDate ? ' · 服务日 ' + escLog(serviceDate) : '') + '</div>' +
+          '<div class="logDesc">' + escLog(desc) + '</div>' +
+        '</div>' + restoreBtn +
+      '</article>';
+    }).join('');
+  }
+  const more = $('#logMore');
+  if (more) {
+    more.hidden = !state.logHasMore || !!state.logLoading;
+    more.disabled = !!state.logLoading;
+    more.textContent = state.logLoading ? '加载中…' : '加载更多';
+  }
+  const empty = $('#logEmpty');
+  if (empty) empty.hidden = !!(items.length || state.logLoading);
+  const tv = $('#logTurnstile');
+  if (tv) {
+    const showTv = !!(authRequired() && isLoggedIn() && state.turnstileSiteKey && state.authConfig && state.authConfig.turnstile);
+    tv.hidden = !showTv;
+    if (showTv) {
+      const lm = $('#logModal');
+      if (!lm || !lm.hidden) mountTurnstileWidget('log');
+    }
+  }
+}
+async function loadLogs(reset) {
+  if (!SYNC || typeof SYNC.events !== 'function') {
+    state.logLoading = false;
+    state.logEvents = [];
+    state.logHasMore = false;
+    renderLogList();
+    setLogNote(SYNC && SYNC.enabled ? '共享服务不支持公开日志' : '共享服务未配置，暂无公开日志');
+    return;
+  }
+  const seq = ++state.logSeq;
+  if (reset) {
+    state.logEvents = [];
+    state.logNextBefore = null;
+    state.logHasMore = false;
+  }
+  const lineSel = $('#logLine');
+  const actSel = $('#logAction');
+  const line = (lineSel && lineSel.value) || '';
+  const action = (actSel && actSel.value) || '';
+  state.logLine = line;
+  state.logAction = action;
+  state.logLoading = true;
+  setLogNote('');
+  renderLogList();
+  try {
+    const before = reset ? undefined : (state.logNextBefore || undefined);
+    const r = await SYNC.events({ line, action, before, limit: 20 });
+    if (seq !== state.logSeq) return;
+    const items = Array.isArray(r && r.events) ? r.events : [];
+    state.logEvents = reset ? items : state.logEvents.concat(items);
+    state.logHasMore = !!(r && r.hasMore);
+    state.logNextBefore = (r && r.nextBefore) || null;
+    state.logLoading = false;
+    renderLogList();
+  } catch (e) {
+    if (seq !== state.logSeq) return;
+    state.logLoading = false;
+    renderLogList();
+    setLogNote('日志加载失败：' + ((e && e.message) || e));
+  }
+}
+function openLogModal() {
+  const sel = $('#logLine');
+  if (sel && state.data && state.data.lines) {
+    const cur = sel.value;
+    sel.innerHTML = '<option value="">全部线路</option>' + state.data.lines.map((l) =>
+      '<option value="' + escLog(l.id) + '">' + escLog(l.name) + '</option>').join('');
+    if (cur) sel.value = cur;
+  }
+  const act = $('#logAction');
+  if (act && state.logAction) act.value = state.logAction;
+  showModal('#logModal');
+  setLogNote('');
+  loadLogs(true);
+  if (state.turnstileSiteKey && authRequired() && isLoggedIn()) {
+    loadTurnstileScript().then((ok) => { if (ok) mountTurnstileWidget('log'); });
+  }
+}
+function closeLogModal() {
+  state.logSeq++;
+  hideModal('#logModal');
+}
+async function restoreLogEvent(eventId) {
+  const gate = writeGate('恢复');
+  if (gate) {
+    setLogNote(gate);
+    if (authRequired() && !isLoggedIn()) { hideModal('#logModal'); openAuthModal(); }
+    return;
+  }
+  if (!SYNC || typeof SYNC.restore !== 'function') { setLogNote('共享服务未加载'); return; }
+  const needT = turnstileRequiredForWrite();
+  const token = needT ? currentTurnstileToken('log') : '';
+  if (needT && !token) { setLogNote('请先完成下方人机验证（Turnstile）'); return; }
+  let ok = false;
+  try {
+    await SYNC.restore(Number(eventId), token);
+    ok = true;
+    state.remoteSeq = (state.remoteSeq || 0) + 1;
+    if (state.line) await refreshRemote();
+  } catch (e) {
+    const msg = (e && e.message) || '恢复失败';
+    const status = Number(e && e.status) || 0;
+    const code = (e && e.code) || '';
+    if (status === 401 || code === 'AUTH_REQUIRED') { state.user = null; refreshAuthUI(); }
+    setLogNote('恢复失败：' + msg);
+  } finally {
+    if (needT) resetTurnstile('log');
+  }
+  if (ok) {
+    setLogNote('已恢复删班');
+    await loadLogs(true);
+    setLogNote('已恢复删班');
+  }
+}
+function askConfirm(title, text, okLabel) {
+  return new Promise((resolve) => {
+    if (state.confirmResolver) { const old = state.confirmResolver; state.confirmResolver = null; old(false); }
+    state.confirmResolver = resolve;
+    const t = $('#confirmTitle'); if (t) t.textContent = title || '确认';
+    const x = $('#confirmText'); if (x) x.textContent = text || '';
+    const b = $('#confirmOk'); if (b) b.textContent = okLabel || '确定';
+    showModal('#confirmModal');
+  });
+}
+function resolveConfirm(ok) {
+  const r = state.confirmResolver;
+  state.confirmResolver = null;
+  hideModal('#confirmModal');
+  if (r) r(!!ok);
+}
+function compressAvatarFile(file) {
+  return new Promise((resolve, reject) => {
+    if (!file || !/^image\/(png|jpeg|webp)$/i.test(String(file.type || ''))) {
+      reject(new Error('头像需为 PNG/JPEG/WebP 图片'));
+      return;
+    }
+    if (Number(file.size) > 2 * 1024 * 1024) { reject(new Error('头像原图不要超过 2MB')); return; }
+    if (typeof FileReader === 'undefined' || typeof Image === 'undefined') { reject(new Error('当前浏览器无法处理图片')); return; }
+    const fr = new FileReader();
+    fr.onerror = () => reject(new Error('读取头像失败'));
+    fr.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('头像解析失败'));
+      img.onload = () => {
+        try {
+          const sizes = [128, 96, 64];
+          const qualities = [0.82, 0.68, 0.54, 0.4];
+          for (const s of sizes) {
+            const c = document.createElement('canvas');
+            c.width = s; c.height = s;
+            const ctx = c.getContext('2d');
+            if (!ctx) continue;
+            const scale = Math.max(s / img.width, s / img.height);
+            const w = Math.round(img.width * scale), h = Math.round(img.height * scale);
+            ctx.drawImage(img, Math.round((s - w) / 2), Math.round((s - h) / 2), w, h);
+            for (const q of qualities) {
+              const url = c.toDataURL('image/jpeg', q);
+              if (url.length <= 68000) { resolve(url); return; }
+            }
+          }
+          reject(new Error('头像压缩后仍超过 50KB，请换一张小一点的图片'));
+        } catch (e) { reject(new Error('头像处理失败')); }
+      };
+      img.src = fr.result;
+    };
+    fr.readAsDataURL(file);
+  });
+}
+async function onProfileAvatarFileChange(e) {
+  const file = e && e.target && e.target.files && e.target.files[0];
+  if (!file) return;
+  setProfileNote('正在处理头像…');
+  try {
+    const url = await compressAvatarFile(file);
+    state.profileAvatarData = url;
+    state.profileAvatarReset = false;
+    const av = $('#profileAvatar');
+    if (av) av.src = url;
+    setProfileNote('头像已选好，点“保存资料”生效');
+  } catch (err) {
+    setProfileNote((err && err.message) || '头像处理失败');
+  }
+}
+function resetProfileAvatar() {
+  state.profileAvatarData = '';
+  state.profileAvatarReset = true;
+  const av = $('#profileAvatar');
+  if (av) av.src = 'logo-full.png';
+  setProfileNote('保存后恢复默认头像');
+}
+async function saveProfile() {
+  const gate = writeGate('资料');
+  if (gate) { setProfileNote(gate); return; }
+  if (!SYNC || typeof SYNC.profile !== 'function') { setProfileNote('共享服务未加载'); return; }
+  const user = state.user || {};
+  const nameEl = $('#profileName');
+  const rawName = nameEl ? String(nameEl.value || '').trim() : '';
+  if (!rawName || rawName.length > 24 || /[\u0000-\u001f\u007f<>]/.test(rawName)) {
+    setProfileNote('昵称需为 1–24 个字符，且不能包含控制字符或尖括号');
+    return;
+  }
+  const payload = {};
+  if (rawName !== (user.name || '')) payload.name = rawName;
+  if (state.profileAvatarData) payload.avatarData = state.profileAvatarData;
+  else if (state.profileAvatarReset) payload.avatarReset = true;
+  if (!payload.name && !payload.avatarData && !payload.avatarReset) {
+    setProfileNote('没有要保存的修改');
+    return;
+  }
+  const needT = turnstileRequiredForWrite();
+  const token = needT ? currentTurnstileToken('profile') : '';
+  if (needT && !token) { setProfileNote('请先完成上方人机验证（Turnstile）'); return; }
+  payload.turnstileToken = token;
+  const btn = $('#profileSave');
+  if (btn) btn.disabled = true;
+  setProfileNote('正在保存…');
+  try {
+    const r = await SYNC.profile(payload);
+    state.user = (r && r.user) || state.user;
+    state.profileAvatarData = '';
+    state.profileAvatarReset = false;
+    const pf = $('#profileName');
+    if (pf && state.user) pf.value = state.user.name || '';
+    const av = $('#profileAvatar');
+    if (av && state.user) av.src = state.user.avatar || 'logo-full.png';
+    setProfileNote('资料已保存');
+    refreshAuthUI();
+    renderCalib();
+    if (state.line) refreshRemote();
+  } catch (e) {
+    const msg = (e && e.message) || '保存失败';
+    const status = Number(e && e.status) || 0;
+    const code = (e && e.code) || '';
+    if (status === 401 || code === 'AUTH_REQUIRED') { state.user = null; refreshAuthUI(); }
+    setProfileNote('保存失败：' + msg);
+  } finally {
+    if (btn) btn.disabled = false;
+    if (needT) resetTurnstile('profile');
+  }
 }
 
 /* ---------- 小工具 ---------- */
@@ -529,7 +915,10 @@ function dropTrip(dir, item) {
   if (!line || !dir || !item || !st) return { ok: false, error: '没有可删除的班次' };
   const gate = writeGate('删班');
   if (gate) return { ok: false, error: gate, needAuth: authRequired() };
-  const tripDir = (item.d && (item.d.baseTo || item.d.to)) ? item.d : dir;
+  let tripDir = (item.d && (item.d.baseTo || item.d.to)) ? item.d : dir;
+  if (!(item.d && (item.d.baseTo || item.d.to)) && (item.express || (item.d && item.d.express)) && dir.expDirs && dir.expDirs.length) {
+    tripDir = dir.expDirs.find((e) => (e.baseTo || e.to) === dir.to) || dir.expDirs[0];
+  }
   const tripNo = (item.d && item.d.tripNo) ? String(item.d.tripNo) : ((tripDir && tripDir.tripNo) ? String(tripDir.tripNo) : '');
   const baseDep = Math.round((Number(item.dep) - dirShift(tripDir)) * 1000) / 1000;
   const key = dirKey(tripDir);
@@ -546,7 +935,10 @@ function dropTrip(dir, item) {
       try {
         const r = await SYNC.post({
           lineId: String(line.id),
+          lineName: line.name,
           dirTo: key,
+          dirName: tripDir.to,
+          express: !!tripDir.express,
           stationName: st.name,
           serviceDate: todayKeyShanghai(),
           stationIdx: state.station,
@@ -615,7 +1007,10 @@ function dropTrip(dir, item) {
     state.remoteSeq = (state.remoteSeq || 0) + 1;
     SYNC.post({
       lineId: String(line.id),
+      lineName: line.name,
       dirTo: key,
+      dirName: tripDir.to,
+      express: !!tripDir.express,
       stationName: st.name,
       serviceDate: todayKeyShanghai(),
       stationIdx: state.station,
@@ -905,7 +1300,12 @@ async function submitSharedCalibration(p) {
   try {
     const r = await SYNC.post({
       lineId: String(p.line.id),
+      lineName: p.line.name,
       dirTo: key,
+      dirName: p.targetDir.to,
+      express: !!p.isExpress,
+      tripNo: (p.basePick && p.basePick.d && p.basePick.d.tripNo) ? String(p.basePick.d.tripNo) : '',
+      dep: Math.max(0, Math.min(1800, Number(p.basePick && p.basePick.dep) || 0)),
       stationName: p.st.name,
       serviceDate: todayKeyShanghai(),
       stationIdx: p.stationIdx,
@@ -2575,7 +2975,7 @@ function renderPanel(force) {
       const toEn = stationEn(toObj);
       const tripNo = (x.d && x.d.tripNo) ? String(x.d.tripNo) : '';
       const dropGate = writeGate('删班');
-      const drop = '<button class="fcDrop pidDrop" type="button" data-dir="' + line.dirs.indexOf(dir) + '" data-trip="' + encodeURIComponent(tripNo) + '" data-dep="' + Number(x.dep).toFixed(3) + '" title="' + (dropGate || '这班不对，删掉') + '"' + (dropGate ? ' disabled' : '') + '>删</button>';
+      const drop = '<button class="fcDrop pidDrop" type="button" data-dir="' + line.dirs.indexOf(dir) + '" data-express="' + (x.d.express ? '1' : '0') + '" data-trip="' + encodeURIComponent(tripNo) + '" data-dep="' + Number(x.dep).toFixed(3) + '" title="' + (dropGate || '这班不对，删掉') + '"' + (dropGate ? ' disabled' : '') + '>删</button>';
       const exp = x.d.express ? '<span class="pidExp">快车</span>' : '';
       return '<div class="pidRow' + (k === 0 ? ' first' : '') + '">' +
         '<div class="pidItem"><div class="pidLine"><span class="pidK">' + labelCn + '：</span><span class="pidV">' + val + '</span></div><div class="pidEn">' + labelEn + ' : ' + valEn + '</div></div>' +
@@ -2698,7 +3098,8 @@ function hideModal(sel) {
   syncModalLock();
 }
 function hideAllModals() {
-  ['#about', '#speedModal', '#timeModal', '#netModal', '#authModal'].forEach((id) => {
+  if (state.confirmResolver) resolveConfirm(false);
+  ['#about', '#speedModal', '#timeModal', '#netModal', '#authModal', '#logModal', '#confirmModal'].forEach((id) => {
     const m = $(id);
     if (m) m.hidden = true;
   });
@@ -2881,6 +3282,38 @@ function bindUI() {
   if (authEmail) authEmail.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); authSendEmailCode(); } });
   const authCode = $('#authCode');
   if (authCode) authCode.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); authVerifyEmailCode(); } });
+  const logBtn = $('#logBtn');
+  if (logBtn) logBtn.addEventListener('click', openLogModal);
+  const mobileLogBtn = $('#mobileLogBtn');
+  if (mobileLogBtn) mobileLogBtn.addEventListener('click', openLogModal);
+  const logClose = $('#logClose');
+  if (logClose) logClose.addEventListener('click', closeLogModal);
+  const logModalEl = $('#logModal');
+  if (logModalEl) logModalEl.addEventListener('click', (e) => { if (e.target.id === 'logModal') closeLogModal(); });
+  const logLine = $('#logLine');
+  if (logLine) logLine.addEventListener('change', () => loadLogs(true));
+  const logAction = $('#logAction');
+  if (logAction) logAction.addEventListener('change', () => loadLogs(true));
+  const logMore = $('#logMore');
+  if (logMore) logMore.addEventListener('click', () => loadLogs(false));
+  const logList = $('#logList');
+  if (logList) logList.addEventListener('click', (e) => {
+    const b = e.target.closest ? e.target.closest('[data-event]') : null;
+    if (!b || b.disabled) return;
+    restoreLogEvent(Number(b.dataset.event));
+  });
+  const profileSave = $('#profileSave');
+  if (profileSave) profileSave.addEventListener('click', saveProfile);
+  const profileAvatarReset = $('#profileAvatarReset');
+  if (profileAvatarReset) profileAvatarReset.addEventListener('click', resetProfileAvatar);
+  const profileAvatarFile = $('#profileAvatarFile');
+  if (profileAvatarFile) profileAvatarFile.addEventListener('change', onProfileAvatarFileChange);
+  const confirmCancel = $('#confirmCancel');
+  if (confirmCancel) confirmCancel.addEventListener('click', () => resolveConfirm(false));
+  const confirmOk = $('#confirmOk');
+  if (confirmOk) confirmOk.addEventListener('click', () => resolveConfirm(true));
+  const confirmModalEl = $('#confirmModal');
+  if (confirmModalEl) confirmModalEl.addEventListener('click', (e) => { if (e.target.id === 'confirmModal') resolveConfirm(false); });
   $('#stSelect').addEventListener('change', (e) => selectStation(Number(e.target.value)));
   $('#prevSt').addEventListener('click', () => selectStation((state.station - 1 + state.line.stations.length) % state.line.stations.length));
   $('#nextSt').addEventListener('click', () => selectStation((state.station + 1) % state.line.stations.length));
@@ -2899,17 +3332,20 @@ function bindUI() {
     if (!dir) return;
     const gate = writeGate('删班');
     if (gate) { showCalibMessage(gate); if (authRequired() && !isLoggedIn()) openAuthModal(); return; }
-    if (!confirm('删掉这班推演？今天这条线会把它隐藏。')) return;
     const tripNo = decodeURIComponent(btn.dataset.trip || '');
-    const res = dropTrip(dir, { d: { tripNo }, dep: Number(btn.dataset.dep) });
-    if (res && typeof res.then === 'function') {
-      res.then((x) => {
-        if (x && !x.ok) { showCalibMessage(x.error || '删班失败'); if (x.needAuth) openAuthModal(); }
-        else if (x && x.warning) showCalibMessage(x.warning);
-      });
-    } else if (res && !res.ok) {
-      showCalibMessage(res.error || '删班失败'); if (res.needAuth) openAuthModal();
-    }
+    const dep = Number(btn.dataset.dep);
+    const exp = btn.dataset.express === '1';
+    (async () => {
+      const ok = await askConfirm('删除这班？', '往 ' + dir.to + (exp ? ' · 快车' : '') + ' · ' + fmtHM(dep) + ' 发车。删除后会写入公开日志，任何登录用户都可以在日志里恢复。', '删除这班');
+      if (!ok) return;
+      try {
+        const res = await Promise.resolve(dropTrip(dir, { d: { tripNo }, dep, express: exp }));
+        if (res && !res.ok) { showCalibMessage(res.error || '删班失败'); if (res.needAuth) openAuthModal(); }
+        else if (res && res.warning) showCalibMessage(res.warning);
+      } catch (err) {
+        showCalibMessage('删班失败：' + ((err && err.message) || err));
+      }
+    })();
   });
   const calibDir = $('#calibDir');
   if (calibDir) calibDir.addEventListener('change', renderCalibTrains);
@@ -3011,7 +3447,7 @@ async function main() {
     state.data.lines.find((l) => l.code === '1') || state.data.lines[0];
   selectLine(line, wantSt);
   state.day = dayTypeOf(nowSim());
-  globalThis.__gz = { state, selectLine, selectStation, renderMap, renderPanel, nowSim, tick, trainPos, dwellFor, depsFor, activeTrains, stationDwell, originDwellFor, dirShift, dirAnchor, remoteFor, refreshRemote, refreshStatus, renderStatus, normalizeStatus, activeStatus, statusLineInfo, statusWhen, normalizeNotices, activeNotices, noticeAt, stationEffect, lineEffect, noticeLabel, noticeWhen, refreshNotices, renderDataState, renderCalibTrains, calibrationInput, nextArrivalsAt, applyCalibration, clearCalibration, renderCalib, todayKeyShanghai, dwellWith, ensureExp, offsetsOf, dwellBase, lineBadgeHTML, applyTheme, cycleTheme, jumpToTime, resetToNow, currentTimeInput, setSpeed, showModal, hideModal, hideAllModals, openSpeedModal, openTimeModal, openNetModal, attachTimetable, ttUsable, dropTrip, isDroppedTrip, localDrops, remoteDrops, refreshWeather, initAuth, refreshAuthUI, renderAuthModal, openAuthModal, authSendEmailCode, authVerifyEmailCode, authLogout, resetTurnstile, writeGate, authRequired, backupReadOnly, isLoggedIn, authOnMain, mountTurnstileWidget, currentTurnstileToken };
+  globalThis.__gz = { state, selectLine, selectStation, renderMap, renderPanel, nowSim, tick, trainPos, dwellFor, depsFor, activeTrains, stationDwell, originDwellFor, dirShift, dirAnchor, remoteFor, refreshRemote, refreshStatus, renderStatus, normalizeStatus, activeStatus, statusLineInfo, statusWhen, normalizeNotices, activeNotices, noticeAt, stationEffect, lineEffect, noticeLabel, noticeWhen, refreshNotices, renderDataState, renderCalibTrains, calibrationInput, nextArrivalsAt, applyCalibration, clearCalibration, renderCalib, todayKeyShanghai, dwellWith, ensureExp, offsetsOf, dwellBase, lineBadgeHTML, applyTheme, cycleTheme, jumpToTime, resetToNow, currentTimeInput, setSpeed, showModal, hideModal, hideAllModals, openSpeedModal, openTimeModal, openNetModal, attachTimetable, ttUsable, dropTrip, isDroppedTrip, localDrops, remoteDrops, refreshWeather, initAuth, refreshAuthUI, renderAuthModal, openAuthModal, authSendEmailCode, authVerifyEmailCode, authLogout, resetTurnstile, writeGate, authRequired, backupReadOnly, isLoggedIn, authOnMain, mountTurnstileWidget, currentTurnstileToken, openLogModal, closeLogModal, loadLogs, renderLogList, restoreLogEvent, saveProfile, askConfirm, resolveConfirm, onProfileAvatarFileChange, resetProfileAvatar };
   initAuth();
   tick(true);
   initStatus();

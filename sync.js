@@ -92,6 +92,30 @@
       body: JSON.stringify({ email: String(email || '').trim(), code: String(code || '').trim() }),
     });
   }
+  function profile(payload) {
+    return request('/auth/profile', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(Object.assign({ clientId }, payload || {})),
+    });
+  }
+  function events(params) {
+    const q = new URLSearchParams();
+    const p = params || {};
+    if (p.line) q.set('line', String(p.line));
+    if (p.action) q.set('action', String(p.action));
+    if (p.before) q.set('before', String(p.before));
+    if (p.limit) q.set('limit', String(p.limit));
+    const qs = q.toString();
+    return request('/events' + (qs ? '?' + qs : ''));
+  }
+  function restore(eventId, turnstileToken) {
+    return request('/events/restore', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ eventId: Number(eventId), turnstileToken: String(turnstileToken || ''), clientId }),
+    });
+  }
   function loginUrl(provider) {
     if (!enabled) return '';
     const safe = String(provider || '').toLowerCase();
@@ -102,6 +126,7 @@
   window.GZSync = {
     enabled, base, clientId, sameOrigin: same, canWriteOrigin: same,
     get, post, health, authConfig, me, logout, emailStart, emailVerify, loginUrl,
+    profile, events, restore,
     pollMs: Number(cfg.pollMs) || 30000,
   };
 })();

@@ -4,13 +4,19 @@ const W = 45 * 60 * 1000;
 const RATE_WINDOW = 60 * 1000;
 const RATE_MAX = 3;
 
-const cors = (env) => ({
-  'Access-Control-Allow-Origin': (env && env.ALLOW_ORIGIN) || '*',
-  'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type,Authorization',
-  'Access-Control-Max-Age': '86400',
-  'Cache-Control': 'no-store',
-});
+const BACKUP_ORIGIN_FALLBACK = 'https://xiaochess0914.github.io';
+const cors = (env) => {
+  const raw = String((env && env.ALLOW_ORIGIN) || '').split(',').map((s) => s.trim()).filter((o) => o && o !== '*');
+  const allow = raw[0] || BACKUP_ORIGIN_FALLBACK;
+  return {
+    'Access-Control-Allow-Origin': allow,
+    'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type,Authorization',
+    'Access-Control-Max-Age': '86400',
+    'Vary': 'Origin',
+    'Cache-Control': 'no-store',
+  };
+};
 const json = (data, status, env, extra) => new Response(JSON.stringify(data), {
   status: status || 200,
   headers: Object.assign({ 'Content-Type': 'application/json; charset=utf-8' }, cors(env), extra || {}),
@@ -29,6 +35,62 @@ const hash = async (s) => {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
   return Array.from(new Uint8Array(buf)).slice(0, 12).map((x) => x.toString(16).padStart(2, '0')).join('');
 };
+
+const MAIN_ORIGIN_FALLBACK = 'https://gzmetro-live-0914.pages.dev';
+function allowedOrigins(env) {
+  const raw = String((env && env.ALLOW_ORIGIN) || '').split(',').map((s) => s.trim()).filter(Boolean);
+  const set = new Set([MAIN_ORIGIN_FALLBACK]);
+  for (const o of raw) if (o && o !== '*') set.add(o);
+  return set;
+}
+function badOrigin(request, env) {
+  const origin = request.headers.get('Origin');
+  if (origin && !allowedOrigins(env).has(origin)) return true;
+  if (request.headers.get('Sec-Fetch-Site') === 'cross-site') return true;
+  return false;
+}
+function originError(request, env) {
+  if (!badOrigin(request, env)) return null;
+  return json({ ok: false, code: 'BAD_ORIGIN', error: '请求来源不允许' }, 403, env);
+}
+function maskEmail(email) {
+  const e = String(email || '').trim().toLowerCase();
+  const at = e.lastIndexOf('@');
+  if (at <= 0) return '';
+  const local = e.slice(0, at), dom = e.slice(at + 1);
+  const keep = local.length <= 2 ? 1 : 2;
+  return local.slice(0, keep) + '***@' + dom;
+}
+function cleanLabel(v, max) {
+  return String(v || '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, max || 40);
+}
+function safeDisplayName(row) {
+  const n = String((row && row.display_name) || '').trim();
+  const id = row && row.id;
+  return n && !n.includes('@') ? n : (id ? '用户' + id : '未登录用户');
+}
+function sessionUserFromRow(row) {
+  const email = String(row.email || (row.provider === 'email' ? row.provider_user_id : '') || '');
+  return {
+    id: row.id, provider: row.provider, name: safeDisplayName(row), avatar: row.avatar_url || '',
+    email,
+  };
+}
+function validAvatarDataUrl(value) {
+  if (typeof value !== 'string' || value.length > 76000) return false;
+  const m = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$/.exec(value);
+  if (!m) return false;
+  let bin;
+  try { bin = atob(m[2]); } catch { return false; }
+  if (!bin.length || bin.length > 50 * 1024) return false;
+  const b = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) b[i] = bin.charCodeAt(i);
+  if (m[1] === 'png') return b.length >= 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47 && b[4] === 0x0d && b[5] === 0x0a && b[6] === 0x1a && b[7] === 0x0a;
+  if (m[1] === 'jpeg') return b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
+  if (m[1] === 'webp') return b.length >= 12 && b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 && b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50;
+  return false;
+}
+
 
 /* ---------- 登录（Google / X / 邮箱验证码）与人机验证 Turnstile ---------- */
 const SESSION_COOKIE = 'gzmetro_session';
@@ -101,10 +163,10 @@ async function getSessionUser(request, env) {
   if (!token) return null;
   const tokenHash = await sha256Hex(token);
   const row = await env.DB.prepare(
-    'SELECT u.id,u.provider,u.display_name,u.avatar_url FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>?'
+    'SELECT u.id,u.provider,u.provider_user_id,u.display_name,u.avatar_url,p.email FROM sessions s JOIN users u ON u.id=s.user_id LEFT JOIN user_profiles p ON p.user_id=u.id WHERE s.token_hash=? AND s.expires_at>?'
   ).bind(tokenHash, Date.now()).first();
   if (!row) return null;
-  return { id: row.id, provider: row.provider, name: row.display_name || '', avatar: row.avatar_url || '' };
+  return sessionUserFromRow(row);
 }
 async function authConfigResponse(env) {
   const cfg = oauthConfig(env);
@@ -192,7 +254,7 @@ async function exchangeGoogle(code, redirectUri, cfg) {
   }, 10000);
   const p = await infoRes.json();
   if (!infoRes.ok || !p.sub) throw new Error('Google 获取用户信息失败');
-  return { provider: 'google', pid: String(p.sub), name: p.name || p.email || 'Google 用户', avatar: p.picture || '' };
+  return { provider: 'google', pid: String(p.sub), name: p.name || p.email || 'Google 用户', avatar: p.picture || '', email: p.email || '' };
 }
 async function exchangeX(code, redirectUri, cfg, codeVerifier) {
   const basic = btoa(cfg.id + ':' + cfg.secret);
@@ -205,28 +267,54 @@ async function exchangeX(code, redirectUri, cfg, codeVerifier) {
   }, 10000);
   const t = await res.json();
   if (!res.ok || !t.access_token) throw new Error('X 换取 token 失败');
-  const infoRes = await fetchWithTimeout('https://api.twitter.com/2/users/me?user.fields=profile_image_url,name,username', {
+  const infoRes = await fetchWithTimeout('https://api.twitter.com/2/users/me?user.fields=profile_image_url,name,username,confirmed_email', {
     headers: { Authorization: 'Bearer ' + t.access_token, Accept: 'application/json' },
   }, 10000);
   const p = await infoRes.json();
   if (!infoRes.ok || !p.data || !p.data.id) throw new Error('X 获取用户信息失败');
-  return { provider: 'x', pid: String(p.data.id), name: p.data.name || p.data.username || 'X 用户', avatar: p.data.profile_image_url || '' };
+  return { provider: 'x', pid: String(p.data.id), name: p.data.name || p.data.username || 'X 用户', avatar: p.data.profile_image_url || '', email: p.data.confirmed_email || '' };
 }
 async function upsertUser(env, profile, now) {
-  let row = await env.DB.prepare('SELECT id FROM users WHERE provider=? AND provider_user_id=?').bind(profile.provider, profile.pid).first();
+  const provider = String(profile.provider || '');
+  const pid = String(profile.pid || '');
+  const email = normEmail(profile.email || (provider === 'email' ? pid : ''));
+  const pName = String(profile.name || '').trim();
+  const pAvatar = String(profile.avatar || '').trim();
+  let row = await env.DB.prepare(
+    'SELECT u.id,u.display_name,u.avatar_url,p.custom_name,p.custom_avatar,p.provider_name,p.provider_avatar,p.email AS profile_email FROM users u LEFT JOIN user_profiles p ON p.user_id=u.id WHERE u.provider=? AND u.provider_user_id=?'
+  ).bind(provider, pid).first();
   if (row) {
+    const customName = Number(row.custom_name) || 0;
+    const customAvatar = Number(row.custom_avatar) || 0;
+    let name = customName ? row.display_name : (pName || row.display_name || '');
+    if (!name || String(name).includes('@')) name = '用户' + row.id;
+    let avatar = customAvatar ? row.avatar_url : (pAvatar || row.avatar_url || '');
     await env.DB.prepare('UPDATE users SET display_name=?,avatar_url=?,last_login_at=? WHERE id=?')
-      .bind(profile.name, profile.avatar, now, row.id).run();
+      .bind(name, avatar, now, row.id).run();
+    const mergedEmail = email || row.profile_email || '';
+    if (row.custom_name == null) {
+      await env.DB.prepare('INSERT INTO user_profiles (user_id,email,provider_name,provider_avatar,updated_at) VALUES (?,?,?,?,?)')
+        .bind(row.id, mergedEmail, pName, pAvatar, now).run();
+    } else {
+      await env.DB.prepare("UPDATE user_profiles SET email=CASE WHEN ?<>'' THEN ? ELSE email END,provider_name=?,provider_avatar=?,updated_at=? WHERE user_id=?")
+        .bind(email, email, pName, pAvatar, now, row.id).run();
+    }
     return row.id;
   }
+  const initialName = pName && !String(pName).includes('@') ? pName : '用户';
   const ins = await env.DB.prepare(
     'INSERT INTO users (provider,provider_user_id,display_name,avatar_url,created_at,last_login_at) VALUES (?,?,?,?,?,?)'
-  ).bind(profile.provider, profile.pid, profile.name, profile.avatar, now, now).run();
+  ).bind(provider, pid, initialName, pAvatar, now, now).run();
   let userId = ins && ins.meta && ins.meta.last_row_id;
   if (!userId) {
-    row = await env.DB.prepare('SELECT id FROM users WHERE provider=? AND provider_user_id=?').bind(profile.provider, profile.pid).first();
+    row = await env.DB.prepare('SELECT id FROM users WHERE provider=? AND provider_user_id=?').bind(provider, pid).first();
     userId = row && row.id;
   }
+  if (!userId) return null;
+  const displayName = pName && !String(pName).includes('@') ? pName : '用户' + userId;
+  await env.DB.prepare('UPDATE users SET display_name=? WHERE id=?').bind(displayName, userId).run();
+  await env.DB.prepare('INSERT INTO user_profiles (user_id,email,provider_name,provider_avatar,updated_at) VALUES (?,?,?,?,?)')
+    .bind(userId, email, pName, pAvatar, now).run();
   return userId;
 }
 async function createSession(env, userId, request, now) {
@@ -267,6 +355,8 @@ async function oauthCallback(request, env, provider) {
   return redirectResponse(cleanNext(st.next_path), { 'Set-Cookie': cookie });
 }
 async function authLogout(request, env) {
+  const bad = originError(request, env);
+  if (bad) return bad;
   if (env.DB) {
     const token = getCookie(request, SESSION_COOKIE);
     if (token) await env.DB.prepare('DELETE FROM sessions WHERE token_hash=?').bind(await sha256Hex(token)).run();
@@ -315,6 +405,8 @@ async function sendEmailCode(env, email, code) {
   }
 }
 async function emailStart(request, env) {
+  const bad = originError(request, env);
+  if (bad) return bad;
   if (!env.DB) return json({ ok: false, error: 'D1 未绑定' }, 503, env);
   if (!emailLoginEnabled(env)) return json({ ok: false, error: '邮箱登录尚未配置（缺少 RESEND_API_KEY 或 EMAIL_FROM）' }, 503, env);
   let body;
@@ -358,6 +450,8 @@ async function emailStart(request, env) {
   }
 }
 async function emailVerify(request, env) {
+  const bad = originError(request, env);
+  if (bad) return bad;
   if (!env.DB) return json({ ok: false, error: 'D1 未绑定' }, 503, env);
   let body;
   try { body = await request.json(); } catch { return json({ ok: false, error: '请求体不是合法 JSON' }, 400, env); }
@@ -383,10 +477,14 @@ async function emailVerify(request, env) {
     return json({ ok: false, error: left > 0 ? '验证码不正确，还可以再试 ' + left + ' 次' : '验证码错误次数过多，请重新获取' }, 401, env);
   }
   await env.DB.prepare('DELETE FROM email_codes WHERE email=?').bind(email).run();
-  const userId = await upsertUser(env, { provider: 'email', pid: email, name: email, avatar: '' }, now);
+  const userId = await upsertUser(env, { provider: 'email', pid: email, name: '', avatar: '', email }, now);
   if (!userId) return json({ ok: false, error: '创建账号失败' }, 500, env);
   const cookie = await createSession(env, userId, request, now);
-  return json({ ok: true, user: { id: userId, provider: 'email', name: email, avatar: '' } }, 200, env, { 'Set-Cookie': cookie });
+  const urow = await env.DB.prepare(
+    'SELECT u.id,u.provider,u.provider_user_id,u.display_name,u.avatar_url,p.email AS email FROM users u LEFT JOIN user_profiles p ON p.user_id=u.id WHERE u.id=?'
+  ).bind(userId).first();
+  const user = urow ? sessionUserFromRow(urow) : { id: userId, provider: 'email', name: '用户' + userId, avatar: '', email };
+  return json({ ok: true, user }, 200, env, { 'Set-Cookie': cookie });
 }
 async function verifyTurnstile(env, token, ip) {
   if (!env.TURNSTILE_SECRET) return { ok: false, status: 503, error: '未配置 Turnstile Secret' };
@@ -403,6 +501,157 @@ async function verifyTurnstile(env, token, ip) {
   try { data = await res.json(); } catch {}
   if (!res.ok || !data || data.success !== true) return { ok: false, status: 403, error: '人机验证失败，请重试' };
   return { ok: true };
+}
+
+async function profileUpdate(request, env) {
+  if (!env.DB) return json({ ok: false, error: 'D1 未绑定' }, 503, env);
+  const bad = originError(request, env);
+  if (bad) return bad;
+  const user = await getSessionUser(request, env);
+  if (!user) return json({ ok: false, code: 'AUTH_REQUIRED', error: '请先登录后再修改资料' }, 401, env);
+  let body;
+  try { body = await request.json(); } catch { return json({ ok: false, error: '请求体不是合法 JSON' }, 400, env); }
+  const ip = request.headers.get('CF-Connecting-IP') ||
+    String(request.headers.get('X-Forwarded-For') || '').split(',')[0].trim() || 'local';
+  const tv = await verifyTurnstile(env, body.turnstileToken, ip);
+  if (!tv.ok) return json({ ok: false, code: 'TURNSTILE_FAILED', error: tv.error }, tv.status, env);
+  const hasName = body.name !== undefined && body.name !== null;
+  let newName = null;
+  if (hasName) {
+    newName = String(body.name).trim();
+    if (!newName || newName.length > 24 || /[\u0000-\u001f\u007f<>]/.test(newName)) {
+      return json({ ok: false, error: '昵称需为 1–24 个字符，且不能包含控制字符或尖括号' }, 400, env);
+    }
+  }
+  let avatarMode = 'keep';
+  if (body.avatarReset === true) avatarMode = 'reset';
+  else if (body.avatarData !== undefined && body.avatarData !== null && body.avatarData !== '') {
+    if (!validAvatarDataUrl(body.avatarData)) return json({ ok: false, error: '头像需为 50KB 以内的 PNG/JPEG/WebP 图片' }, 400, env);
+    avatarMode = 'set';
+  }
+  if (!hasName && avatarMode === 'keep') return json({ ok: false, error: '没有要保存的资料' }, 400, env);
+  const now = Date.now();
+  const row = await env.DB.prepare(
+    'SELECT u.id,u.provider,u.provider_user_id,u.display_name,u.avatar_url,p.email,p.provider_name,p.provider_avatar FROM users u LEFT JOIN user_profiles p ON p.user_id=u.id WHERE u.id=?'
+  ).bind(user.id).first();
+  if (!row) return json({ ok: false, error: '账号不存在' }, 404, env);
+  const initialEmail = row.email || (row.provider === 'email' ? row.provider_user_id : '');
+  const providerName = row.provider_name || (row.display_name && !String(row.display_name).includes('@') ? row.display_name : '');
+  await env.DB.prepare(
+    'INSERT OR IGNORE INTO user_profiles (user_id,email,provider_name,provider_avatar,custom_name,custom_avatar,updated_at) VALUES (?,?,?,?,0,0,?)'
+  ).bind(row.id, initialEmail, providerName, row.avatar_url || '', now).run();
+  if (hasName) {
+    await env.DB.prepare('UPDATE users SET display_name=? WHERE id=?').bind(newName, row.id).run();
+    await env.DB.prepare('UPDATE user_profiles SET custom_name=1,updated_at=? WHERE user_id=?').bind(now, row.id).run();
+  }
+  if (avatarMode === 'set') {
+    await env.DB.prepare('UPDATE users SET avatar_url=? WHERE id=?').bind(body.avatarData, row.id).run();
+    await env.DB.prepare('UPDATE user_profiles SET custom_avatar=1,updated_at=? WHERE user_id=?').bind(now, row.id).run();
+  } else if (avatarMode === 'reset') {
+    const defaultAvatar = row.provider_avatar || '';
+    await env.DB.prepare('UPDATE users SET avatar_url=? WHERE id=?').bind(defaultAvatar, row.id).run();
+    await env.DB.prepare('UPDATE user_profiles SET custom_avatar=0,updated_at=? WHERE user_id=?').bind(now, row.id).run();
+  }
+  const updated = await getSessionUser(request, env);
+  return json({ ok: true, user: updated }, 200, env);
+}
+
+const EVENT_SELECT = "SELECT e.*,u.provider,u.display_name,u.avatar_url,u.provider_user_id,p.email,EXISTS(SELECT 1 FROM trip_events r WHERE r.action='restore' AND r.ref_event_id=e.id) AS restored FROM trip_events e LEFT JOIN users u ON u.id=e.user_id LEFT JOIN user_profiles p ON p.user_id=e.user_id";
+function publicEvent(row) {
+  const email = row.email || (row.provider === 'email' ? row.provider_user_id : '');
+  const name = row.display_name && !String(row.display_name).includes('@') ? String(row.display_name) : (row.user_id ? '用户' + row.user_id : '系统记录');
+  return {
+    id: Number(row.id), action: row.action, lineId: row.line_id, lineName: row.line_name || '',
+    dirTo: row.dir_to, dirName: row.dir_name || '', serviceDate: row.service_date,
+    stationIdx: Number(row.station_idx) || 0, stationName: row.station_name || '',
+    tripNo: row.trip_no || '', dep: Number(row.dep) || 0, express: !!Number(row.express),
+    actualMin: row.actual_min == null ? null : Number(row.actual_min),
+    baseEta: row.base_eta == null ? null : Number(row.base_eta),
+    shift: row.shift == null ? null : Number(row.shift),
+    resultShift: row.result_shift == null ? null : Number(row.result_shift),
+    resultCount: Number(row.result_count) || 0,
+    refEventId: row.ref_event_id == null ? null : Number(row.ref_event_id),
+    restored: !!Number(row.restored),
+    createdAt: Number(row.created_at) || 0,
+    actor: {
+      name,
+      avatar: row.avatar_url || '',
+      maskedEmail: maskEmail(email),
+      provider: row.provider || '',
+    },
+  };
+}
+async function appendTripEvent(env, e) {
+  const res = await env.DB.prepare(
+    'INSERT INTO trip_events (line_id,line_name,dir_to,dir_name,service_date,station_idx,station_name,action,trip_no,dep,express,user_id,actual_min,base_eta,shift,result_shift,result_count,ref_event_id,ip_hash,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)'
+  ).bind(
+    e.line_id, e.line_name || '', e.dir_to, e.dir_name || '', e.service_date,
+    Number(e.station_idx) || 0, e.station_name || '', e.action, e.trip_no || '',
+    Number.isFinite(Number(e.dep)) ? Number(e.dep) : 0,
+    e.express ? 1 : 0, e.user_id == null ? null : e.user_id,
+    e.actual_min == null ? null : e.actual_min, e.base_eta == null ? null : e.base_eta,
+    e.shift == null ? null : e.shift, e.result_shift == null ? null : e.result_shift,
+    Number(e.result_count) || 0, e.ref_event_id == null ? null : e.ref_event_id,
+    e.ip_hash || '', Number(e.created_at) || Date.now()
+  ).run();
+  return (res && res.meta && res.meta.last_row_id) || (res && res.lastInsertRowid) || null;
+}
+async function eventsList(request, env) {
+  if (!env.DB) return json({ ok: false, error: 'D1 未绑定' }, 503, env);
+  const u = new URL(request.url);
+  const line = String(u.searchParams.get('line') || '');
+  const action = String(u.searchParams.get('action') || '');
+  const limit = Math.min(50, Math.max(1, parseInt(u.searchParams.get('limit') || '20', 10) || 20));
+  const before = Number(u.searchParams.get('before') || 0);
+  if (line && !/^[A-Za-z0-9_-]{1,32}$/.test(line)) return json({ ok: false, error: '线路参数不合法' }, 400, env);
+  if (action && !['correction', 'drop', 'restore'].includes(action)) return json({ ok: false, error: '操作类型不合法' }, 400, env);
+  let where = '1=1';
+  const params = [];
+  if (line) { where += ' AND e.line_id=?'; params.push(line); }
+  if (action) { where += ' AND e.action=?'; params.push(action); }
+  if (Number.isFinite(before) && before > 0) { where += ' AND e.id<?'; params.push(Math.floor(before)); }
+  const r = await env.DB.prepare(EVENT_SELECT + ' WHERE ' + where + ' ORDER BY e.id DESC LIMIT ?')
+    .bind(...params, limit + 1).all();
+  const list = (r && r.results) || [];
+  const hasMore = list.length > limit;
+  const items = list.slice(0, limit).map(publicEvent);
+  return json({ ok: true, events: items, hasMore, nextBefore: items.length ? items[items.length - 1].id : null }, 200, env);
+}
+async function restoreEvent(request, env) {
+  if (!env.DB) return json({ ok: false, error: 'D1 未绑定' }, 503, env);
+  const bad = originError(request, env);
+  if (bad) return bad;
+  const user = await getSessionUser(request, env);
+  if (!user) return json({ ok: false, code: 'AUTH_REQUIRED', error: '请先登录后再恢复删班' }, 401, env);
+  let body;
+  try { body = await request.json(); } catch { return json({ ok: false, error: '请求体不是合法 JSON' }, 400, env); }
+  const ip = request.headers.get('CF-Connecting-IP') ||
+    String(request.headers.get('X-Forwarded-For') || '').split(',')[0].trim() || 'local';
+  const tv = await verifyTurnstile(env, body.turnstileToken, ip);
+  if (!tv.ok) return json({ ok: false, code: 'TURNSTILE_FAILED', error: tv.error }, tv.status, env);
+  const eventId = Number(body.eventId);
+  if (!Number.isInteger(eventId) || eventId <= 0) return json({ ok: false, error: '缺少要恢复的删班记录' }, 400, env);
+  const ev = await env.DB.prepare('SELECT * FROM trip_events WHERE id=?').bind(eventId).first();
+  if (!ev) return json({ ok: false, error: '找不到这条删班记录' }, 404, env);
+  if (ev.action !== 'drop') return json({ ok: false, error: '只有删班记录可以恢复' }, 400, env);
+  const already = await env.DB.prepare("SELECT id FROM trip_events WHERE action='restore' AND ref_event_id=? LIMIT 1").bind(ev.id).first();
+  if (already) return json({ ok: false, error: '这班已经恢复过了' }, 409, env);
+  const ipHash = await hash(ip + '|' + (env.IP_SALT || 'gzmetro-sync'));
+  const c = await env.DB.prepare('SELECT COUNT(*) AS n FROM trip_events WHERE ip_hash=? AND created_at>=?').bind(ipHash, Date.now() - RATE_WINDOW).first();
+  if (Number((c && c.n) || 0) >= RATE_MAX) return json({ ok: false, error: '提交太频繁，请一分钟后再试' }, 429, env);
+  const now = Date.now();
+  const tag = ('DROP:' + (ev.trip_no || '')).slice(0, 40);
+  await env.DB.prepare('DELETE FROM reports WHERE line_id=? AND dir_to=? AND service_date=? AND shift=-999 AND station_name=? AND base_eta=?')
+    .bind(ev.line_id, ev.dir_to, ev.service_date, tag, ev.dep).run();
+  const newId = await appendTripEvent(env, {
+    line_id: ev.line_id, line_name: ev.line_name, dir_to: ev.dir_to, dir_name: ev.dir_name,
+    service_date: ev.service_date, station_idx: ev.station_idx, station_name: ev.station_name,
+    action: 'restore', trip_no: ev.trip_no, dep: ev.dep, express: ev.express, user_id: user.id,
+    actual_min: null, base_eta: null, shift: null, result_shift: null, result_count: 0,
+    ref_event_id: ev.id, ip_hash: ipHash, created_at: now,
+  });
+  const row = await env.DB.prepare(EVENT_SELECT + ' WHERE e.id=?').bind(newId).first();
+  return json({ ok: true, event: row ? publicEvent(row) : null }, 200, env);
 }
 
 async function aggregate(db, line, dir, date) {
@@ -458,6 +707,8 @@ async function getReports(request, env) {
 
 async function postReports(request, env) {
   if (!env.DB) return json({ ok: false, error: 'D1 未绑定' }, 503, env);
+  const bad = originError(request, env);
+  if (bad) return bad;
   let body;
   try { body = await request.json(); } catch { return json({ ok: false, error: '请求体不是合法 JSON' }, 400, env); }
   const ip = request.headers.get('CF-Connecting-IP') ||
@@ -478,6 +729,10 @@ async function postReports(request, env) {
   const actual = Number(body.actualMin);
   const tripNo = String(body.tripNo || '').trim();
   const dropDep = Number(body.dep);
+  const calDep = Number(body.dep);
+  const lineName = cleanLabel(body.lineName, 40);
+  const dirName = cleanLabel(body.dirName, 40);
+  const express = body.express === true || /\|E$/.test(dir);
   const cid = String(body.clientId || '').slice(0, 64);
   const commonOk = /^[A-Za-z0-9_-]{1,32}$/.test(line) && dir && dir.length <= 40 && name && name.length <= 40 &&
     date === today() && Number.isInteger(idx) && idx >= 0 && idx <= 200;
@@ -497,19 +752,39 @@ async function postReports(request, env) {
   if (Number((c && c.n) || 0) >= RATE_MAX) {
     return json({ ok: false, error: '提交太频繁，请一分钟后再试' }, 429, env);
   }
+  const now = Date.now();
+  let eventId = null;
+  let shift = null;
   if (isDrop) {
     const tag = ('DROP:' + tripNo).slice(0, 40);
     await env.DB.prepare(
       'INSERT INTO reports (line_id,dir_to,station_idx,station_name,service_date,base_eta,actual_min,shift,client_id,ip_hash,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)'
-    ).bind(line, dir, idx, tag, date, dropDep, 0, -999, cid, ipHash, Date.now()).run();
+    ).bind(line, dir, idx, tag, date, dropDep, 0, -999, cid, ipHash, now).run();
+    eventId = await appendTripEvent(env, {
+      line_id: line, line_name: lineName, dir_to: dir, dir_name: dirName,
+      service_date: date, station_idx: idx, station_name: name, action: 'drop',
+      trip_no: tripNo, dep: dropDep, express, user_id: user.id,
+      actual_min: null, base_eta: null, shift: null, result_shift: null, result_count: 0,
+      ref_event_id: null, ip_hash: ipHash, created_at: now,
+    });
   } else {
-    const shift = Math.round(Math.max(-60, Math.min(60, actual - baseEta)) * 10) / 10;
+    shift = Math.round(Math.max(-60, Math.min(60, actual - baseEta)) * 10) / 10;
     await env.DB.prepare(
       'INSERT INTO reports (line_id,dir_to,station_idx,station_name,service_date,base_eta,actual_min,shift,client_id,ip_hash,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)'
-    ).bind(line, dir, idx, name, date, baseEta, actual, shift, cid, ipHash, Date.now()).run();
+    ).bind(line, dir, idx, name, date, baseEta, actual, shift, cid, ipHash, now).run();
   }
   const a = await aggregate(env.DB, line, dir, date);
-  return json(Object.assign({ ok: true, line, dir, date }, a), 200, env);
+  if (!isDrop) {
+    eventId = await appendTripEvent(env, {
+      line_id: line, line_name: lineName, dir_to: dir, dir_name: dirName,
+      service_date: date, station_idx: idx, station_name: name, action: 'correction',
+      trip_no: tripNo, dep: Number.isFinite(calDep) && calDep >= 0 && calDep <= 1800 ? calDep : 0,
+      express, user_id: user.id, actual_min: actual, base_eta: baseEta, shift,
+      result_shift: a.shift, result_count: a.count, ref_event_id: null,
+      ip_hash: ipHash, created_at: now,
+    });
+  }
+  return json(Object.assign({ ok: true, line, dir, date, eventId }, a), 200, env);
 }
 
 /* ---------- 官方线路级状态 ---------- */
@@ -1242,6 +1517,18 @@ async function handleApi(request, env) {
     if (request.method !== 'POST') return json({ ok: false, error: '方法不支持' }, 405, env);
     return authLogout(request, env);
   }
+  if (p === '/api/auth/profile') {
+    if (request.method !== 'POST') return json({ ok: false, error: '方法不支持' }, 405, env);
+    return profileUpdate(request, env);
+  }
+  if (p === '/api/events') {
+    if (request.method !== 'GET') return json({ ok: false, error: '方法不支持' }, 405, env);
+    return eventsList(request, env);
+  }
+  if (p === '/api/events/restore') {
+    if (request.method !== 'POST') return json({ ok: false, error: '方法不支持' }, 405, env);
+    return restoreEvent(request, env);
+  }
   if (p === '/api/auth/email/start') {
     if (request.method !== 'POST') return json({ ok: false, error: '方法不支持' }, 405, env);
     return emailStart(request, env);
@@ -1323,4 +1610,8 @@ export const __test = {
   emailVerify,
   upsertUser,
   createSession,
+  profileUpdate,
+  eventsList,
+  restoreEvent,
+  publicEvent,
 };

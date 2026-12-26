@@ -48,9 +48,11 @@
 - 实际校正（需登录）：从“接下来 3 班”里选具体一班，按它还有几分钟修正当前线路、当前方向、今天的全部班次；0 表示已到站；有 0/1/2/3/5/10 快捷分钟；
 - 本机校正只存 localStorage，只影响当前线路、当前方向、当天，换线或第二天失效；
 - 配置共享服务后，校正会在 45 分钟内按中位数同步给其他访客；共享服务连不上时回退本机校正；
-- 删班（需登录）：预报行右侧的“删”会把这一班从地图和到站预报里去掉；本机删班当天有效，共享删班当天有效，和校正的平移量分开保存；
-- 登录：页面顶部“登录”支持 Google、X OAuth 和邮箱验证码；邮箱会收到 6 位验证码，10 分钟内有效。登录发码、校正和删班都要通过 Cloudflare Turnstile 人机验证；登录态保存在 HttpOnly Cookie 里 30 天。取消 QQ 登录，改为邮箱验证码。
-- 权限：浏览地图、列车推演和到站预报无需登录；只有登录用户才能提交校正或删班。GitHub Pages 备用站只读，写操作去 Cloudflare Pages 主站。
+- 删班（需登录）：预报行右侧的“删”会先弹出确认框，确认后才把这一班从地图和到站预报里去掉，并写入公开日志；删班记录可跨天在“日志”里恢复，恢复只对原服务日生效，任何登录用户都能恢复别人删掉的车次；
+- 公开操作日志：顶部工具栏“日志”/手机“日志”按钮打开，记录实际校正、删班、恢复；显示头像、昵称、打码邮箱、时间、线路、方向、站点/车次和操作内容；公开只读，恢复需登录并通过 Turnstile；
+- 个人资料：登录后可在“登录”弹窗里修改昵称和头像（PNG/JPEG/WebP，压缩到 128×128 以内，≤50KB），头像和昵称会显示在日志里；完整邮箱只在本人的账号资料里可见；
+- 登录：页面顶部“登录”支持 Google、X OAuth；若站点开启邮箱登录，也可用邮箱 6 位验证码（10 分钟有效）。登录发码、校正、删班、恢复和改资料都要通过 Cloudflare Turnstile 人机验证；登录态保存在 HttpOnly Cookie 里 30 天。取消 QQ 登录。
+- 权限：浏览地图、列车推演、到站预报和公开日志无需登录；只有登录用户才能提交校正、删班、恢复或修改资料。GitHub Pages 备用站只读，写操作去 Cloudflare Pages 主站。
 
 ### 官方信息
 
@@ -71,12 +73,13 @@
 
 ## 登录与校正权限
 
-- 公开读取：地图、线路数据、到站预报、共享校正读取（GET /api/reports）都不需要登录。
-- 登录方式：Google OAuth、X OAuth、邮箱 6 位验证码。邮箱验证码由后端调用 Resend API 发送，只在 D1 保存哈希；10 分钟有效，同一邮箱/同一 IP 有发送频率限制。
-- 人机验证：登录发码和写入操作（POST /api/reports）需要 Cloudflare Turnstile token，由服务端调用 siteverify 校验。
-- 会话：登录成功后写入 HttpOnly、SameSite=Lax 的 gzmetro_session Cookie，30 天有效；账号、会话、OAuth state、邮箱验证码分别存在 D1 的 users / sessions / oauth_states / email_codes 表。
-- 写权限：POST /api/reports（校正和删班）必须先登录并带有效 Turnstile token，否则返回 401 AUTH_REQUIRED 或 403；未登录时前端禁用校正和删班。
-- 备用站：GitHub Pages 与主站跨域，备用页只读；需要校正或删班请打开 https://gzmetro-live-0914.pages.dev/ 。
+- 公开读取：地图、线路数据、到站预报、共享校正读取（GET /api/reports）、公开日志（GET /api/events）都不需要登录。
+- 登录方式：Google OAuth、X OAuth；若配置了邮箱服务，也可用邮箱 6 位验证码（由后端调用 Resend API 发送，D1 只保存哈希，10 分钟有效，同一邮箱/同一 IP 限流）。当前主站关闭邮箱通道，只保留 Google/X。
+- 人机验证：登录发码、写入操作（POST /api/reports）、恢复删班（POST /api/events/restore）、修改资料（POST /api/auth/profile）需要 Cloudflare Turnstile token，由服务端调用 siteverify 校验。
+- 会话：登录成功后写入 HttpOnly、SameSite=Lax 的 gzmetro_session Cookie，30 天有效；账号、会话、OAuth state、邮箱验证码分别存在 D1 的 users / sessions / oauth_states / email_codes 表；资料扩展在 user_profiles，操作日志在 trip_events。
+- 写权限：POST /api/reports（校正、删班）、POST /api/events/restore、POST /api/auth/profile 必须先登录并带有效 Turnstile token，否则返回 401 AUTH_REQUIRED 或 403；未登录时前端禁用校正和删班。写接口校验 Origin，只允许主站或 ALLOW_ORIGIN 配置的来源。
+- 隐私：公开日志只显示打码邮箱（前 2 位***@域名），只返回头像、昵称、打码邮箱和操作快照，不返回完整邮箱、IP、clientId 或 OAuth token；头像仅允许上传压缩后的 PNG/JPEG/WebP data URL，拒绝 SVG/HTML/外链。
+- 备用站：GitHub Pages 与主站跨域，备用页只读；需要校正、删班、恢复或改资料请打开 https://gzmetro-live-0914.pages.dev/ 。
 - 配置：OAuth、Resend、Turnstile 的密钥都只放 Cloudflare Pages 环境变量（Google/X Client ID 和 Secret、RESEND_API_KEY、EMAIL_FROM、TURNSTILE_SITE_KEY、TURNSTILE_SECRET）；不要写进前端文件。
 
 ## AI 只做公告兜底
@@ -115,7 +118,7 @@ Pages 高级模式设置：连接 GitHub 仓库 XiaoChess0914/gzmetro，生产�
 
 ### D1 与环境变量（Cloudflare Pages 项目 gzmetro-live-0914）
 
-1. 在 D1 数据库 gzmetro-sync 的控制台执行最新 schema.sql，创建 users、sessions、oauth_states、email_codes 表（已有 reports 表保留）。
+1. 在 D1 数据库 gzmetro-sync 的控制台执行最新 schema.sql：创建/更新 users、sessions、oauth_states、email_codes、user_profiles、trip_events 表，并把旧的 reports 删班记录迁移进 trip_events（已有 reports 表保留）。
 2. 绑定 D1 变量 DB 到 gzmetro-sync。
 3. 设置环境变量/密钥：GOOGLE_CLIENT_ID、GOOGLE_CLIENT_SECRET、X_CLIENT_ID、X_CLIENT_SECRET、RESEND_API_KEY、EMAIL_FROM、TURNSTILE_SITE_KEY、TURNSTILE_SECRET；已有的 IP_SALT 保留，可选 EMAIL_SALT、OAUTH_BASE_URL。
 4. Google OAuth 回调地址填 https://gzmetro-live-0914.pages.dev/api/auth/callback/google；X 回调地址填 https://gzmetro-live-0914.pages.dev/api/auth/callback/x。
@@ -127,8 +130,8 @@ Pages 高级模式设置：连接 GitHub 仓库 XiaoChess0914/gzmetro，生产�
 
 1. 先执行 D1 schema.sql；
 2. 上传更新后的 _worker.js、sync.js、schema.sql、app.js、index.html、style.css、README.md 到 GitHub 仓库根目录（其他数据/图片文件保持不动）；
-3. 在 Cloudflare Pages 设置里配置环境变量和 D1 绑定；
-4. 重新部署后，用 Google/X/邮箱分别登录一次，确认校正和删班按钮可用。
+3. 在 Cloudflare Pages 设置里配置环境变量和 D1 绑定；当前已关闭邮箱通道（删除 EMAIL_FROM 或 RESEND_API_KEY），登录使用 Google/X；
+4. 重新部署后，用 Google/X 登录一次，确认校正、删班确认框、公开日志、恢复和资料编辑可用。
 
 ## 已知限制
 
@@ -143,7 +146,7 @@ Pages 高级模式设置：连接 GitHub 仓库 XiaoChess0914/gzmetro，生产�
 - 速度是按站间距离和计划运行时分反推的，不是实测速度；区间内使用平滑变速曲线，不还原真实牵引/制动；
 - 实际校正只做“从选中的那一班起”的时间平移，不能还原区间内的逐段晚点；
 - 共享校正是 45 分钟内所有提交的中位数，可能被错误观测拉偏，页面最多延迟约 30 秒才看到别人的新提交；
-- 删班只按车次号或发车时刻隐藏，不修改源数据；删错了刷新页面不会恢复本机记录，只能换一个没有删班记录的浏览器或等第二天；
+- 删班只按车次号或发车时刻隐藏，不修改源数据；已登录用户删班会写入公开日志并可从日志恢复（恢复只对原服务日生效）；本机离线删班仍只在本机当天有效；
 - 三号线贯通机场北、部分交路未单独建模；十一号线按实际短交路生成。
 
 ## 免责声明
