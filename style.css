@@ -616,3 +616,11 @@ html:fullscreen body,html:-webkit-full-screen body{height:100dvh;overflow:hidden
   .avatarPreview{width:38px;height:38px}
 }
 
+/* 全屏时保留左侧线路标签，不套用矮屏紧凑规则 */
+html:fullscreen .shell,html:-webkit-full-screen .shell{grid-template-columns:88px minmax(0,1fr)}
+html:fullscreen .railName,html:-webkit-full-screen .railName{display:block}
+html:fullscreen .railLine,html:-webkit-full-screen .railLine{justify-content:flex-start;padding:3px;min-height:29px;gap:5px}
+html:fullscreen .railSwatch,html:-webkit-full-screen .railSwatch{width:28px;height:25px;font-size:10.5px}
+html:fullscreen .railPointer,html:-webkit-full-screen .railPointer{left:0;right:7px;height:29px}
+
+
