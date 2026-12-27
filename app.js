@@ -2668,6 +2668,8 @@ function lineBadgeHTML(line) {
     '<b>' + lineBadgeMain(line) + '</b><span>' + lineBadgeSub(line) + '</span></div>';
 }
 let railRaf = 0;
+const RAIL_COPIES = 5;
+const RAIL_POINTER_OFFSET = -10;
 let railProgrammaticUntil = 0;
 let railSelectingFromScroll = false;
 let railRemoteTimer = 0;
@@ -2677,52 +2679,35 @@ function railNow() { return globalThis.performance ? performance.now() : Date.no
 function railLines() {
   return Array.from(document.querySelectorAll('#lineBar .railLine'));
 }
+function railCenterY(br) {
+  return br.top + br.height / 2 + RAIL_POINTER_OFFSET;
+}
 function updateRailPadding() {
   const bar = $('#lineBar');
   const items = railLines();
   if (!bar || !items.length) return;
   const h = bar.clientHeight || 0;
   if (!h) return;
-  const first = items[0], last = items[items.length - 1];
+  const first = items[0];
   const ih = first.offsetHeight || 33;
-  let pad = Math.max(0, (h - ih) / 2);
-  bar.style.paddingTop = pad + 'px';
-  bar.style.paddingBottom = pad + 'px';
-  // 用实际布局中心校正，避免按钮 border/padding 或缩放造成指针上下偏差
+  const target = h / 2 + RAIL_POINTER_OFFSET;
+  const padTop = Math.max(0, target - ih / 2);
+  const padBottom = Math.max(0, h - target - ih / 2);
+  bar.style.paddingTop = padTop + 'px';
+  bar.style.paddingBottom = padBottom + 'px';
   const br = bar.getBoundingClientRect();
   const wrap = bar.closest ? bar.closest('.railWrap') : null;
   const ptr = wrap ? wrap.querySelector('.railPointer') : null;
   if (wrap && ptr && br && br.height) {
     const wr = wrap.getBoundingClientRect();
-    if (wr) ptr.style.top = (br.top + br.height / 2 - wr.top) + 'px';
-  }
-  const fr = first.getBoundingClientRect();
-  if (br && fr && br.height) {
-    const firstCenter = fr.top + fr.height / 2 - br.top + bar.scrollTop;
-    const delta = firstCenter - h / 2;
-    if (Math.abs(delta) > 0.25) {
-      pad = Math.max(0, pad - delta);
-      bar.style.paddingTop = pad + 'px';
-      bar.style.paddingBottom = pad + 'px';
-    }
-    const lr = last.getBoundingClientRect();
-    if (lr && lr.height) {
-      const lastCenter = lr.top + lr.height / 2 - br.top + bar.scrollTop;
-      const maxScroll = bar.scrollHeight - h;
-      const lastVisual = lastCenter - maxScroll;
-      const dLast = lastVisual - h / 2;
-      if (Math.abs(dLast) > 0.25) {
-        const pb = Math.max(0, pad + dLast);
-        bar.style.paddingBottom = pb + 'px';
-      }
-    }
+    if (wr) ptr.style.top = (br.top + target - wr.top) + 'px';
   }
 }
 function updateRailVisuals() {
   const bar = $('#lineBar');
   const br = bar && bar.getBoundingClientRect ? bar.getBoundingClientRect() : null;
   if (!bar || !br || !br.height) return;
-  const center = br.top + br.height / 2;
+  const center = railCenterY(br);
   const half = Math.max(1, br.height / 2);
   for (const item of railLines()) {
     const r = item.getBoundingClientRect();
@@ -2738,12 +2723,9 @@ function nearestRailLine() {
   if (!bar) return null;
   const items = railLines();
   if (!items.length) return null;
-  if (bar.scrollTop <= 2) return items[0];
-  const maxTop = Math.max(0, bar.scrollHeight - bar.clientHeight);
-  if (maxTop > 0 && bar.scrollTop >= maxTop - 2) return items[items.length - 1];
   const br = bar.getBoundingClientRect();
   if (!br || !br.height) return null;
-  const center = br.top + br.height / 2;
+  const center = railCenterY(br);
   let best = null, bestD = Infinity;
   for (const item of items) {
     const r = item.getBoundingClientRect();
@@ -2759,27 +2741,58 @@ function railScrollToItem(item, smooth) {
   const br = bar.getBoundingClientRect ? bar.getBoundingClientRect() : null;
   const cr = item.getBoundingClientRect ? item.getBoundingClientRect() : null;
   if (!br || !cr || !br.height || !cr.height) return;
-  const delta = (cr.top + cr.height / 2) - (br.top + br.height / 2);
-  if (Math.abs(delta) < 0.5) return;
+  const h = bar.clientHeight || br.height;
+  const contentCenter = cr.top + cr.height / 2 - br.top + bar.scrollTop;
+  const targetTop = contentCenter - (h / 2 + RAIL_POINTER_OFFSET);
   const maxTop = Math.max(0, bar.scrollHeight - bar.clientHeight);
-  const top = Math.max(0, Math.min(maxTop, bar.scrollTop + delta));
+  const top = Math.max(0, Math.min(maxTop, targetTop));
+  if (Math.abs(top - bar.scrollTop) < 0.5) return;
   railProgrammaticUntil = railNow() + (smooth ? 520 : 90);
-  try { bar.scrollTo({ top, behavior: smooth ? 'smooth' : 'auto' }); }
+  try { bar.scrollTo({ top, behavior: smooth ? 'auto' : 'auto' }); }
   catch (_) { bar.scrollTop = top; }
 }
+function railCycleHeight() {
+  const items = railLines();
+  const n = state.data && state.data.lines ? state.data.lines.length : 0;
+  if (!n || items.length < n * 2) return 0;
+  const h = items[n].offsetTop - items[0].offsetTop;
+  return h > 0 ? h : 0;
+}
+function railNormalizeScroll() {
+  const bar = $('#lineBar');
+  if (!bar) return;
+  const cycle = railCycleHeight();
+  if (!cycle) return;
+  const maxTop = Math.max(0, bar.scrollHeight - bar.clientHeight);
+  let top = bar.scrollTop;
+  let changed = false;
+  if (top < cycle * 0.75) { top += cycle; changed = true; }
+  else if (top > maxTop - cycle * 0.75) { top -= cycle; changed = true; }
+  if (changed) bar.scrollTop = Math.max(0, Math.min(maxTop, top));
+}
 function revealRailLine(name) {
-  const item = railLines().find((el) => el.dataset.key === name);
-  if (item) railScrollToItem(item, true);
+  const bar = $('#lineBar');
+  if (!bar) return;
+  const br = bar.getBoundingClientRect();
+  const center = railCenterY(br);
+  const candidates = railLines().filter((el) => el.dataset.key === name);
+  let best = null, bestD = Infinity;
+  for (const el of candidates) {
+    const r = el.getBoundingClientRect();
+    if (!r || !r.height) continue;
+    const d = Math.abs((r.top + r.bottom) / 2 - center);
+    if (d < bestD) { bestD = d; best = el; }
+  }
+  if (best) railScrollToItem(best, false);
 }
 function scheduleRailSnap(delay) {
   clearTimeout(railSnapTimer);
   railSnapTimer = setTimeout(() => {
     if (railProgrammaticUntil && railNow() < railProgrammaticUntil) return;
     const key = state.line && state.line.name;
-    const item = railLines().find((el) => el.dataset.key === key);
-    if (!item) return;
+    const item = nearestRailLine();
+    if (!item || item.dataset.key !== key) return;
     railScrollToItem(item, false);
-    updateRailPadding();
     updateRailVisuals();
   }, delay == null ? 140 : delay);
 }
@@ -2790,15 +2803,24 @@ function bindRailScroll() {
   const markUser = () => { railProgrammaticUntil = 0; };
   bar.addEventListener('pointerdown', markUser, { passive: true });
   bar.addEventListener('touchstart', markUser, { passive: true });
-  bar.addEventListener('wheel', markUser, { passive: true });
+  bar.addEventListener('wheel', (e) => {
+    markUser();
+    const cycle = railCycleHeight();
+    if (!cycle) return;
+    const maxTop = Math.max(0, bar.scrollHeight - bar.clientHeight);
+    if (e.deltaY < 0 && bar.scrollTop < cycle * 0.3) bar.scrollTop += cycle;
+    else if (e.deltaY > 0 && bar.scrollTop > maxTop - cycle * 0.3) bar.scrollTop -= cycle;
+  }, { passive: true });
   bar.addEventListener('scroll', () => {
     updateRailVisuals();
     if (railProgrammaticUntil && railNow() < railProgrammaticUntil) return;
+    railNormalizeScroll();
     if (railRaf) return;
     const raf = globalThis.requestAnimationFrame || ((fn) => setTimeout(fn, 16));
     railRaf = raf(() => {
       railRaf = 0;
       if (railProgrammaticUntil && railNow() < railProgrammaticUntil) return;
+      railNormalizeScroll();
       const item = nearestRailLine();
       if (!item || !item.dataset.key) return;
       const line = state.data.lines.find((l) => l.name === item.dataset.key);
@@ -2827,25 +2849,42 @@ function buildLineBar() {
       sel.appendChild(o);
     }
   }
-  for (const line of lines) {
-    const b = document.createElement('button');
-    b.className = 'railLine';
-    b.style.setProperty('--c', line.color);
-    b.dataset.key = line.name;
-    b.title = line.name;
-    b.innerHTML = '<span class="railSwatch' + (isLightHex(line.color) ? ' on-light' : '') + '">' + lineRailCode(line) + '</span>' +
-      '<span class="railName">' + line.name + '</span>';
-    b.addEventListener('click', () => {
-      const keep = state.line ? state.line.stations[state.station]?.name : null;
-      selectLine(line, keep);
-    });
-    bar.appendChild(b);
+  for (let copy = 0; copy < RAIL_COPIES; copy++) {
+    for (const line of lines) {
+      const b = document.createElement('button');
+      b.className = 'railLine';
+      b.style.setProperty('--c', line.color);
+      b.dataset.key = line.name;
+      b.dataset.copy = String(copy);
+      b.title = line.name;
+      b.innerHTML = '<span class="railSwatch' + (isLightHex(line.color) ? ' on-light' : '') + '">' + lineRailCode(line) + '</span>' +
+        '<span class="railName">' + line.name + '</span>';
+      b.addEventListener('click', () => {
+        const keep = state.line ? state.line.stations[state.station]?.name : null;
+        selectLine(line, keep);
+      });
+      bar.appendChild(b);
+    }
   }
   bindRailScroll();
   updateRailPadding();
+  const mid = Math.floor(RAIL_COPIES / 2);
+  const curKey = state.line ? state.line.name : (lines[0] && lines[0].name);
+  const midItem = railLines().find((el) => el.dataset.key === curKey && Number(el.dataset.copy) === mid);
+  if (midItem) railScrollToItem(midItem, false);
   updateRailVisuals();
   const raf = globalThis.requestAnimationFrame || ((fn) => setTimeout(fn, 16));
-  raf(() => { updateRailPadding(); updateRailVisuals(); });
+  const centerNow = () => {
+    updateRailPadding();
+    const n = lines.length;
+    const key = state.line ? state.line.name : (lines[0] && lines[0].name);
+    const it = railLines().find((el) => el.dataset.key === key && Number(el.dataset.copy) === mid) || midItem;
+    if (it) railScrollToItem(it, false);
+    railNormalizeScroll();
+    updateRailVisuals();
+  };
+  raf(centerNow);
+  setTimeout(centerNow, 120);
 }
 
 function pickStation(line, preferName) {

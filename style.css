@@ -129,7 +129,7 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
   flex:1 1 auto;min-height:0;display:grid;grid-template-columns:88px minmax(0,1fr);
   gap:10px;padding:10px 12px 12px;
 }
-.railWrap{position:relative;min-width:0;min-height:0;height:100%;overflow:visible}
+.railWrap{position:relative;display:block;align-self:start;min-width:0;min-height:0;height:100%;overflow:visible}
 .railPointer{
   position:absolute;left:0;right:7px;top:50%;height:33px;transform:translateY(-50%);z-index:3;
   box-sizing:border-box;border:2px solid var(--accent);border-radius:5px;pointer-events:none;
@@ -377,10 +377,14 @@ body.locked{overflow:hidden}
   .mbLine span{font-size:10px;color:var(--dim2);flex:0 0 auto}
   .mbLine select{flex:1;min-width:0;background:var(--input-bg);border:1px solid var(--line-strong);border-radius:3px;padding:5px 6px;font-size:12px}
   .mobileBar .ghostBtn{padding:5px 8px;font-size:11px;white-space:nowrap}
-  .shell{display:block;padding:8px 8px 10px}
-  .railWrap{display:none}
-  .lineBar{display:none}
-  .layout{display:flex;flex-direction:column;height:auto;min-height:0;gap:8px}
+  .shell{display:grid;grid-template-columns:52px minmax(0,1fr);gap:6px;padding:6px 8px 10px;align-items:start}
+  .railWrap{display:block;position:sticky;top:0;align-self:start;height:min(58dvh,420px);min-height:220px;width:100%}
+  .lineBar{display:flex;padding-right:2px}
+  .railPointer{right:3px;height:29px}
+  .railLine{justify-content:center;padding:2px;min-height:29px}
+  .railSwatch{width:30px;height:27px;font-size:9.5px}
+  .railName{display:none}
+  .layout{display:flex;flex-direction:column;height:auto;min-height:0;gap:8px;min-width:0}
   .stage{flex:0 0 auto;height:40dvh;min-height:238px;border-radius:3px}
   .panel{margin-left:0;border-radius:3px;overflow:visible;flex:0 0 auto}
   .panelHead{padding:11px 12px 9px}
