@@ -2674,6 +2674,7 @@ let railProgrammaticUntil = 0;
 let railSelectingFromScroll = false;
 let railRemoteTimer = 0;
 let railSnapTimer = 0;
+let railWheelLockUntil = 0;
 
 function railNow() { return globalThis.performance ? performance.now() : Date.now(); }
 function railLines() {
@@ -2804,13 +2805,24 @@ function bindRailScroll() {
   bar.addEventListener('pointerdown', markUser, { passive: true });
   bar.addEventListener('touchstart', markUser, { passive: true });
   bar.addEventListener('wheel', (e) => {
+    e.preventDefault();
     markUser();
-    const cycle = railCycleHeight();
-    if (!cycle) return;
-    const maxTop = Math.max(0, bar.scrollHeight - bar.clientHeight);
-    if (e.deltaY < 0 && bar.scrollTop < cycle * 0.3) bar.scrollTop += cycle;
-    else if (e.deltaY > 0 && bar.scrollTop > maxTop - cycle * 0.3) bar.scrollTop -= cycle;
-  }, { passive: true });
+    const dy = e.deltaY || e.deltaX || 0;
+    if (!dy) return;
+    const now = railNow();
+    if (railWheelLockUntil && now < railWheelLockUntil) {
+      railWheelLockUntil = now + 160;
+      return;
+    }
+    const lines = [...state.data.lines].sort(lineSort);
+    if (!lines.length) return;
+    let idx = lines.findIndex((l) => state.line && l.name === state.line.name);
+    if (idx < 0) idx = 0;
+    const step = dy > 0 ? 1 : -1;
+    const next = lines[(idx + step + lines.length) % lines.length];
+    railWheelLockUntil = now + 160;
+    selectLine(next, state.line ? state.line.stations[state.station]?.name : null);
+  }, { passive: false });
   bar.addEventListener('scroll', () => {
     updateRailVisuals();
     if (railProgrammaticUntil && railNow() < railProgrammaticUntil) return;
