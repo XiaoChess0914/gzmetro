@@ -181,7 +181,7 @@
     <h2>共享校正怎么同步</h2>
     <p>如果配置了 Cloudflare Pages 共享服务，点“重算”后会把“模型到站时间”和“到站预报实际分钟”的差值提交到服务端；服务端按同一条线、同一方向、最近 45 分钟内的报告取中位数，其他访客打开页面会自动拉到这个平移量。共享服务只保存线路、方向、站点编号、时间差和匿名 IP 哈希，不保存原始 IP；同一 IP 一分钟最多提交 3 条。实际校正、删班和恢复都会追加到公开日志，日志只显示操作者的头像、昵称和打码邮箱（前 2 位***@域名，例如 yo***@gmail.com），不公开完整邮箱、IP 或 clientId。登录后可以在登录弹窗里修改昵称和头像。没配置共享服务时，校正只写本机 localStorage，别人看不到。</p>
     <h2>登录和校正权限</h2>
-    <p>浏览地图、列车推演、到站预报和公开日志不需要登录。提交“实际校正”、删班、恢复删班以及修改昵称头像需要先登录：Google / QQ / X 使用 OAuth 登录；站点开启邮箱登录时也可以收 6 位邮箱验证码。写入操作会经过 Cloudflare Turnstile 人机验证。登录状态保存在本站的 HttpOnly Cookie 里，30 天有效。公开日志只显示头像、昵称和打码邮箱（前 2 位***@域名），完整邮箱只在本人的账号资料里可见，日志接口不返回 IP 或 clientId。GitHub Pages 备用站是只读的，写操作请到主站 <b>gzmetro-live-0914.pages.dev</b> 登录后使用。管理员在 Cloudflare Pages 环境变量中配置 OAuth、邮件和 Turnstile 密钥，密钥不会下发到浏览器。</p>
+    <p>浏览地图、列车推演、到站预报和公开日志不需要登录。提交“实际校正”、删班、恢复删班以及修改昵称头像需要先登录：Google / GitHub / QQ / X 使用 OAuth 登录；站点开启邮箱登录时也可以收 6 位邮箱验证码。写入操作会经过 Cloudflare Turnstile 人机验证。登录状态保存在本站的 HttpOnly Cookie 里，30 天有效。公开日志只显示头像、昵称和打码邮箱（前 2 位***@域名），完整邮箱只在本人的账号资料里可见，日志接口不返回 IP 或 clientId。GitHub Pages 备用站是只读的，写操作请到主站 <b>gzmetro-live-0914.pages.dev</b> 登录后使用。管理员在 Cloudflare Pages 环境变量中配置 OAuth、邮件和 Turnstile 密钥，密钥不会下发到浏览器。</p>
     <h2>快车怎么处理</h2>
     <p>有逐班图的线路直接使用抓取到的实际车次（车次号带 K 的是快车），快车只在停靠站进入倒计时，跳停站不显示；短交路也会显示自己的真实终点。14、21 号线的快车停站与班次来自这份实际运行图；18 号线工作日也用它，周末快车按 2025-04-19 起周六日使用的公开快车表补回。同一站前后不到 1 分钟到站的快车和普通车各自保留一行，行首标清车种；到站时间接近时显示到秒。抓取图里个别短交路车次被错误拼上终点，最后一跳明显超速，程序会截掉该终点，不发明到站时间。周末也按工作日排：有逐班图的线路继续用工作日图；6 条无图线路用工作日首末班和发车间隔，不再单独按周末间隔。</p>
     <h2>箭头怎么看</h2>
@@ -207,7 +207,7 @@
   <div class="modalCard smallModal authCard">
     <button id="authClose" class="ghostBtn round close" title="关闭">×</button>
     <h2>登录</h2>
-    <p id="authIntro" class="modalNote">登录后可以提交实际校正、删班、恢复删班，并修改昵称和头像。Google / QQ / X 使用 OAuth 登录；站点开启邮箱登录时也可用邮箱 6 位验证码。地图、到站预报和公开日志浏览不需要登录。</p>
+    <p id="authIntro" class="modalNote">登录后可以提交实际校正、删班、恢复删班，并修改昵称和头像。Google / GitHub / QQ / X 使用 OAuth 登录；站点开启邮箱登录时也可用邮箱 6 位验证码。地图、到站预报和公开日志浏览不需要登录。</p>
     <div id="authLogged" hidden>
       <p class="authWho">当前账号：<b id="authUserName">--</b> <span id="authUserEmail" class="authMini"></span></p>
       <div class="authProfile">
@@ -226,6 +226,7 @@
     </div>
     <div id="authLoginBox">
       <div class="authProviders">
+        <button id="authGithub" class="authProvider" type="button">使用 GitHub 登录</button>
         <button id="authQq" class="authProvider" type="button">使用 QQ 登录</button>
         <button id="authGoogle" class="authProvider" type="button">使用 Google 登录</button>
         <button id="authX" class="authProvider" type="button">使用 X 登录</button>

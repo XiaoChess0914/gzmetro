@@ -51,7 +51,7 @@
 - 删班（需登录）：预报行右侧的“删”会先弹出确认框，确认后才把这一班从地图和到站预报里去掉，并写入公开日志；删班记录可跨天在“日志”里恢复，恢复只对原服务日生效，任何登录用户都能恢复别人删掉的车次；
 - 公开操作日志：顶部工具栏“日志”/手机“日志”按钮打开，记录实际校正、删班、恢复；显示头像、昵称、打码邮箱、时间、线路、方向、站点/车次和操作内容；公开只读，恢复需登录并通过 Turnstile；
 - 个人资料：登录后可在“登录”弹窗里修改昵称和头像（PNG/JPEG/WebP，压缩到 128×128 以内，≤50KB），头像和昵称会显示在日志里；完整邮箱只在本人的账号资料里可见；
-- 登录：页面顶部“登录”支持 Google、X OAuth；若站点开启邮箱登录，也可用邮箱 6 位验证码（10 分钟有效）。登录发码、校正、删班、恢复和改资料都要通过 Cloudflare Turnstile 人机验证；登录态保存在 HttpOnly Cookie 里 30 天。取消 QQ 登录。
+- 登录：页面顶部“登录”支持 GitHub、QQ、Google、X OAuth；若站点开启邮箱登录，也可用邮箱 6 位验证码（10 分钟有效）。登录发码、校正、删班、恢复和改资料都要通过 Cloudflare Turnstile 人机验证；登录态保存在 HttpOnly Cookie 里 30 天。
 - 权限：浏览地图、列车推演、到站预报和公开日志无需登录；只有登录用户才能提交校正、删班、恢复或修改资料。GitHub Pages 备用站只读，写操作去 Cloudflare Pages 主站。
 
 ### 官方信息
@@ -74,13 +74,13 @@
 ## 登录与校正权限
 
 - 公开读取：地图、线路数据、到站预报、共享校正读取（GET /api/reports）、公开日志（GET /api/events）都不需要登录。
-- 登录方式：Google OAuth、X OAuth；若配置了邮箱服务，也可用邮箱 6 位验证码（由后端调用 Resend API 发送，D1 只保存哈希，10 分钟有效，同一邮箱/同一 IP 限流）。当前主站关闭邮箱通道，只保留 Google/X。
+- 登录方式：GitHub OAuth、QQ 互联 OAuth、Google OAuth、X OAuth；若配置了邮箱服务，也可用邮箱 6 位验证码（由后端调用 Resend API 发送，D1 只保存哈希，10 分钟有效，同一邮箱/同一 IP 限流）。当前主站邮箱通道按配置开关，QQ 登录需要配置 QQ 互联应用。
 - 人机验证：登录发码、写入操作（POST /api/reports）、恢复删班（POST /api/events/restore）、修改资料（POST /api/auth/profile）需要 Cloudflare Turnstile token，由服务端调用 siteverify 校验。
 - 会话：登录成功后写入 HttpOnly、SameSite=Lax 的 gzmetro_session Cookie，30 天有效；账号、会话、OAuth state、邮箱验证码分别存在 D1 的 users / sessions / oauth_states / email_codes 表；资料扩展在 user_profiles，操作日志在 trip_events。
 - 写权限：POST /api/reports（校正、删班）、POST /api/events/restore、POST /api/auth/profile 必须先登录并带有效 Turnstile token，否则返回 401 AUTH_REQUIRED 或 403；未登录时前端禁用校正和删班。写接口校验 Origin，只允许主站或 ALLOW_ORIGIN 配置的来源。
 - 隐私：公开日志只显示打码邮箱（前 2 位***@域名），只返回头像、昵称、打码邮箱和操作快照，不返回完整邮箱、IP、clientId 或 OAuth token；头像仅允许上传压缩后的 PNG/JPEG/WebP data URL，拒绝 SVG/HTML/外链。
 - 备用站：GitHub Pages 与主站跨域，备用页只读；需要校正、删班、恢复或改资料请打开 https://gzmetro-live-0914.pages.dev/ 。
-- 配置：OAuth、Resend、Turnstile 的密钥都只放 Cloudflare Pages 环境变量（Google/X Client ID 和 Secret、RESEND_API_KEY、EMAIL_FROM、TURNSTILE_SITE_KEY、TURNSTILE_SECRET）；不要写进前端文件。
+- 配置：OAuth、Resend、Turnstile 的密钥都只放 Cloudflare Pages 环境变量（GITHUB_CLIENT_ID、GITHUB_CLIENT_SECRET、QQ_APP_ID、QQ_APP_KEY、Google/X Client ID 和 Secret、RESEND_API_KEY、EMAIL_FROM、TURNSTILE_SITE_KEY、TURNSTILE_SECRET）；不要写进前端文件。GitHub OAuth App 的回调地址填 https://gzmetro-live-0914.pages.dev/api/auth/callback/github ，QQ 互联后台的回调地址填 https://gzmetro-live-0914.pages.dev/api/auth/callback/qq 。
 
 ## AI 只做公告兜底
 

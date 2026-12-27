@@ -189,8 +189,9 @@ function renderAuthModal(forceProfile) {
   }
   const cfg = state.authConfig || {};
   const providers = cfg.providers || {};
-  const g = $('#authGoogle'), x = $('#authX'), q = $('#authQq');
+  const g = $('#authGoogle'), gh = $('#authGithub'), x = $('#authX'), q = $('#authQq');
   if (g) g.disabled = !providers.google;
+  if (gh) gh.disabled = !providers.github;
   if (x) x.disabled = !providers.x;
   if (q) q.disabled = !providers.qq;
   const emailOk = providers.email === true;
@@ -207,6 +208,7 @@ function renderAuthModal(forceProfile) {
     else {
       const missing = [];
       if (!providers.google) missing.push('Google');
+      if (!providers.github) missing.push('GitHub');
       if (!providers.qq) missing.push('QQ');
       if (!providers.x) missing.push('X');
       if (!emailOk) missing.push('邮箱');
@@ -354,7 +356,7 @@ function escLog(value) {
 function safeLogAvatar(url) {
   const s = String(url || '');
   if (/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/i.test(s) && s.length <= 76000) return s;
-  if (/^https:\/\/(?:lh3\.googleusercontent\.com|pbs\.twimg\.com|q\.qlogo\.cn|thirdqq\.qlogo\.cn)\//i.test(s)) return s;
+  if (/^https:\/\/(?:lh3\.googleusercontent\.com|avatars\.githubusercontent\.com|pbs\.twimg\.com|q\.qlogo\.cn|thirdqq\.qlogo\.cn)\//i.test(s)) return s;
   return 'logo-full.png';
 }
 function formatLogTime(ms) {
@@ -3286,6 +3288,8 @@ function bindUI() {
   if (authQq) authQq.addEventListener('click', () => authOpenProvider('qq'));
   const authGoogle = $('#authGoogle');
   if (authGoogle) authGoogle.addEventListener('click', () => authOpenProvider('google'));
+  const authGithub = $('#authGithub');
+  if (authGithub) authGithub.addEventListener('click', () => authOpenProvider('github'));
   const authX = $('#authX');
   if (authX) authX.addEventListener('click', () => authOpenProvider('x'));
   const authSend = $('#authSendCode');

@@ -92,7 +92,7 @@ function validAvatarDataUrl(value) {
 }
 
 
-/* ---------- 登录（Google / QQ / X / 邮箱验证码）与人机验证 Turnstile ---------- */
+/* ---------- 登录（Google / GitHub / QQ / X / 邮箱验证码）与人机验证 Turnstile ---------- */
 const SESSION_COOKIE = 'gzmetro_session';
 const OAUTH_COOKIE = 'gzmetro_oauth';
 const SESSION_TTL = 30 * 24 * 3600 * 1000;
@@ -149,6 +149,7 @@ function oauthConfig(env) {
     google: { id: String(env.GOOGLE_CLIENT_ID || ''), secret: String(env.GOOGLE_CLIENT_SECRET || '') },
     qq: { id: String(env.QQ_APP_ID || ''), secret: String(env.QQ_APP_KEY || env.QQ_APP_SECRET || '') },
     x: { id: String(env.X_CLIENT_ID || ''), secret: String(env.X_CLIENT_SECRET || '') },
+    github: { id: String(env.GITHUB_CLIENT_ID || ''), secret: String(env.GITHUB_CLIENT_SECRET || '') },
   };
 }
 function emailLoginEnabled(env) {
@@ -179,6 +180,7 @@ async function authConfigResponse(env) {
       google: !!(cfg.google.id && cfg.google.secret),
       qq: !!(cfg.qq.id && cfg.qq.secret),
       x: !!(cfg.x.id && cfg.x.secret),
+      github: !!(cfg.github.id && cfg.github.secret),
       email: emailLoginEnabled(env),
     },
   };
@@ -201,7 +203,7 @@ function authErrorRedirect(next, message) {
 }
 async function startOAuth(request, env, provider) {
   if (!env.DB) return json({ ok: false, error: 'D1 未绑定' }, 503, env);
-  if (!['google', 'qq', 'x'].includes(provider)) return json({ ok: false, error: '不支持的登录方式' }, 404, env);
+  if (!['google', 'qq', 'x', 'github'].includes(provider)) return json({ ok: false, error: '不支持的登录方式' }, 404, env);
   const cfg = oauthConfig(env)[provider];
   if (!cfg || !cfg.id || !cfg.secret) return json({ ok: false, error: '该登录方式尚未配置' }, 503, env);
   const u = new URL(request.url);
@@ -243,6 +245,14 @@ async function startOAuth(request, env, provider) {
     url.searchParams.set('redirect_uri', redirectUri);
     url.searchParams.set('scope', 'get_user_info');
     url.searchParams.set('state', state);
+  } else if (provider === 'github') {
+    url = new URL('https://github.com/login/oauth/authorize');
+    url.searchParams.set('client_id', cfg.id);
+    url.searchParams.set('redirect_uri', redirectUri);
+    url.searchParams.set('response_type', 'code');
+    url.searchParams.set('scope', 'read:user user:email');
+    url.searchParams.set('state', state);
+    url.searchParams.set('allow_signup', 'true');
   } else {
     return json({ ok: false, error: '不支持的登录方式' }, 404, env);
   }
@@ -326,6 +336,30 @@ async function exchangeQq(code, redirectUri, cfg) {
     avatar, email: '',
   };
 }
+async function exchangeGithub(code, redirectUri, cfg) {
+  const form = new URLSearchParams({ code, client_id: cfg.id, client_secret: cfg.secret, redirect_uri: redirectUri });
+  const res = await fetchWithTimeout('https://github.com/login/oauth/access_token', {
+    method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' }, body: form,
+  }, 10000);
+  const t = await res.json();
+  if (!res.ok || !t.access_token) throw new Error('GitHub 换取 token 失败' + (t && t.error_description ? '：' + t.error_description : ''));
+  const headers = { Authorization: 'Bearer ' + t.access_token, Accept: 'application/vnd.github+json', 'User-Agent': 'gzmetro-live' };
+  const infoRes = await fetchWithTimeout('https://api.github.com/user', { headers }, 10000);
+  const p = await infoRes.json();
+  if (!infoRes.ok || !p.id) throw new Error('GitHub 获取用户信息失败');
+  let email = p.email || '';
+  if (!email) {
+    try {
+      const emailRes = await fetchWithTimeout('https://api.github.com/user/emails', { headers }, 10000);
+      const emails = await emailRes.json();
+      if (emailRes.ok && Array.isArray(emails)) {
+        const pick = emails.find((e) => e && e.primary && e.verified && e.email) || emails.find((e) => e && e.verified && e.email) || emails.find((e) => e && e.email);
+        email = pick ? pick.email : '';
+      }
+    } catch {}
+  }
+  return { provider: 'github', pid: String(p.id), name: p.name || p.login || 'GitHub 用户', avatar: p.avatar_url || '', email };
+}
 async function upsertUser(env, profile, now) {
   const provider = String(profile.provider || '');
   const pid = String(profile.pid || '');
@@ -379,7 +413,7 @@ async function createSession(env, userId, request, now) {
 }
 async function oauthCallback(request, env, provider) {
   if (!env.DB) return json({ ok: false, error: 'D1 未绑定' }, 503, env);
-  if (!['google', 'qq', 'x'].includes(provider)) return json({ ok: false, error: '不支持的登录方式' }, 404, env);
+  if (!['google', 'qq', 'x', 'github'].includes(provider)) return json({ ok: false, error: '不支持的登录方式' }, 404, env);
   const u = new URL(request.url);
   const code = String(u.searchParams.get('code') || '');
   const state = String(u.searchParams.get('state') || '');
@@ -397,7 +431,9 @@ async function oauthCallback(request, env, provider) {
   try {
     if (provider === 'google') profile = await exchangeGoogle(code, st.redirect_uri, cfg);
     else if (provider === 'x') profile = await exchangeX(code, st.redirect_uri, cfg, st.code_verifier);
-    else profile = await exchangeQq(code, st.redirect_uri, cfg);
+    else if (provider === 'github') profile = await exchangeGithub(code, st.redirect_uri, cfg);
+    else if (provider === 'qq') profile = await exchangeQq(code, st.redirect_uri, cfg);
+    else throw new Error('不支持的登录方式');
   } catch (e) {
     return authErrorRedirect(st.next_path, String(e && e.message || e));
   }
@@ -768,7 +804,7 @@ async function postReports(request, env) {
     String(request.headers.get('X-Forwarded-For') || '').split(',')[0].trim() || 'local';
   const user = await getSessionUser(request, env);
   if (!user) {
-    return json({ ok: false, code: 'AUTH_REQUIRED', error: '请先使用 Google / QQ / X / 邮箱登录后再提交校正或删班' }, 401, env);
+    return json({ ok: false, code: 'AUTH_REQUIRED', error: '请先使用 Google / GitHub / QQ / X / 邮箱登录后再提交校正或删班' }, 401, env);
   }
   const tv = await verifyTurnstile(env, body.turnstileToken, ip);
   if (!tv.ok) return json({ ok: false, code: 'TURNSTILE_FAILED', error: tv.error }, tv.status, env);
@@ -1719,14 +1755,14 @@ async function handleApi(request, env) {
     if (request.method !== 'POST') return json({ ok: false, error: '方法不支持' }, 405, env);
     return emailVerify(request, env);
   }
-  if (p === '/api/auth/google' || p === '/api/auth/qq' || p === '/api/auth/x') {
+  if (p === '/api/auth/google' || p === '/api/auth/qq' || p === '/api/auth/x' || p === '/api/auth/github') {
     if (request.method !== 'GET') return json({ ok: false, error: '方法不支持' }, 405, env);
     return startOAuth(request, env, p.slice('/api/auth/'.length));
   }
   if (p.startsWith('/api/auth/callback/')) {
     if (request.method !== 'GET') return json({ ok: false, error: '方法不支持' }, 405, env);
     const provider = p.slice('/api/auth/callback/'.length);
-    if (!['google', 'qq', 'x'].includes(provider)) return json({ ok: false, error: '不支持的登录方式' }, 404, env);
+    if (!['google', 'qq', 'x', 'github'].includes(provider)) return json({ ok: false, error: '不支持的登录方式' }, 404, env);
     return oauthCallback(request, env, provider);
   }
   if (p === '/api/health') {
@@ -1788,6 +1824,7 @@ export const __test = {
   aggregate,
   oauthCallback,
   startOAuth,
+  exchangeGithub,
   emailStart,
   emailVerify,
   upsertUser,
