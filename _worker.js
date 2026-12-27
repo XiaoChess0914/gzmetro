@@ -11,7 +11,7 @@ const cors = (env) => {
   return {
     'Access-Control-Allow-Origin': allow,
     'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type,Authorization',
+    'Access-Control-Allow-Headers': 'Content-Type,Authorization,X-Admin-Key',
     'Access-Control-Max-Age': '86400',
     'Vary': 'Origin',
     'Cache-Control': 'no-store',
@@ -31,6 +31,10 @@ async function fetchWithTimeout(url, options, ms) {
   }
 }
 const today = () => new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+function startOfTodayShanghai() {
+  const d = new Date(Date.now() + 8 * 3600 * 1000);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) - 8 * 3600 * 1000;
+}
 const hash = async (s) => {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
   return Array.from(new Uint8Array(buf)).slice(0, 12).map((x) => x.toString(16).padStart(2, '0')).join('');
@@ -73,7 +77,7 @@ function sessionUserFromRow(row) {
   const email = String(row.email || (row.provider === 'email' ? row.provider_user_id : '') || '');
   return {
     id: row.id, provider: row.provider, name: safeDisplayName(row), avatar: row.avatar_url || '',
-    email,
+    email, approved: row.approved == null ? true : !!Number(row.approved),
   };
 }
 function validAvatarDataUrl(value) {
@@ -116,6 +120,37 @@ function randomToken(n = 32) {
 async function sha256Hex(value) {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(value)));
   return Array.from(new Uint8Array(buf)).map((x) => x.toString(16).padStart(2, '0')).join('');
+}
+function bytesToHex(bytes) {
+  return Array.from(bytes).map((x) => x.toString(16).padStart(2, '0')).join('');
+}
+function hexToBytes(hex) {
+  const h = String(hex || '');
+  if (h.length % 2 || !/^[0-9a-f]*$/i.test(h)) return new Uint8Array();
+  const out = new Uint8Array(h.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(h.slice(i * 2, i * 2 + 2), 16);
+  return out;
+}
+function randomHex(n) {
+  const b = new Uint8Array(n);
+  crypto.getRandomValues(b);
+  return bytesToHex(b);
+}
+async function pbkdf2Hash(password, saltHex) {
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(String(password)), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt: hexToBytes(saltHex), iterations: 100000, hash: 'SHA-256' }, key, 256);
+  return bytesToHex(new Uint8Array(bits));
+}
+function normUsername(v) { return String(v || '').trim(); }
+function validUsername(v) {
+  const s = normUsername(v);
+  if (s.length < 2 || s.length > 24) return false;
+  if (!/^[A-Za-z0-9_\u4e00-\u9fa5]+$/.test(s)) return false;
+  if (/^(admin|administrator|system|root|gzmetro|管理员|游客)$/i.test(s)) return false;
+  return true;
+}
+function escHtml(v) {
+  return String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 function getCookie(request, name) {
   const raw = String(request.headers.get('Cookie') || '');
@@ -165,7 +200,7 @@ async function getSessionUser(request, env) {
   if (!token) return null;
   const tokenHash = await sha256Hex(token);
   const row = await env.DB.prepare(
-    'SELECT u.id,u.provider,u.provider_user_id,u.display_name,u.avatar_url,p.email FROM sessions s JOIN users u ON u.id=s.user_id LEFT JOIN user_profiles p ON p.user_id=u.id WHERE s.token_hash=? AND s.expires_at>?'
+    'SELECT u.id,u.provider,u.provider_user_id,u.display_name,u.avatar_url,p.email,COALESCE(la.approved,1) AS approved FROM sessions s JOIN users u ON u.id=s.user_id LEFT JOIN user_profiles p ON p.user_id=u.id LEFT JOIN local_accounts la ON la.user_id=u.id WHERE s.token_hash=? AND s.expires_at>?'
   ).bind(tokenHash, Date.now()).first();
   if (!row) return null;
   return sessionUserFromRow(row);
@@ -176,12 +211,14 @@ async function authConfigResponse(env) {
     ok: true,
     turnstileSiteKey: String(env.TURNSTILE_SITE_KEY || ''),
     turnstile: !!(env.TURNSTILE_SITE_KEY && env.TURNSTILE_SECRET),
+    contactEmail: String(env.ADMIN_CONTACT_EMAIL || env.ADMIN_EMAIL || ''),
     providers: {
       google: !!(cfg.google.id && cfg.google.secret),
       qq: !!(cfg.qq.id && cfg.qq.secret),
       x: !!(cfg.x.id && cfg.x.secret),
       github: !!(cfg.github.id && cfg.github.secret),
       email: emailLoginEnabled(env),
+      local: true,
     },
   };
 }
@@ -575,6 +612,132 @@ async function emailVerify(request, env) {
   const user = urow ? sessionUserFromRow(urow) : { id: userId, provider: 'email', name: '用户' + userId, avatar: '', email };
   return json({ ok: true, user }, 200, env, { 'Set-Cookie': cookie });
 }
+async function registerLocal(request, env) {
+  const bad = originError(request, env);
+  if (bad) return bad;
+  if (!env.DB) return json({ ok: false, error: 'D1 未绑定' }, 503, env);
+  let body;
+  try { body = await request.json(); } catch { return json({ ok: false, error: '请求体不是合法 JSON' }, 400, env); }
+  const username = normUsername(body.username);
+  const usernameLc = username.toLowerCase();
+  const email = normEmail(body.email);
+  const emailLc = email.toLowerCase();
+  const password = String(body.password || '');
+  if (!validUsername(username)) return json({ ok: false, error: '用户名需为 2–24 位中文、字母、数字或下划线，且不能是保留名' }, 400, env);
+  if (!validEmail(email)) return json({ ok: false, error: '请填写有效的联系邮箱（管理员同意邮箱时使用，不公开）' }, 400, env);
+  if (password.length < 8 || password.length > 72) return json({ ok: false, error: '密码需为 8–72 位' }, 400, env);
+  const ip = request.headers.get('CF-Connecting-IP') ||
+    String(request.headers.get('X-Forwarded-For') || '').split(',')[0].trim() || 'local';
+  const tv = await verifyTurnstile(env, body.turnstileToken, ip);
+  if (!tv.ok) return json({ ok: false, code: 'TURNSTILE_FAILED', error: tv.error }, tv.status, env);
+  const now = Date.now();
+  const ipHash = await hash(ip + '|' + (env.IP_SALT || 'gzmetro-sync'));
+  let userId = null;
+  try {
+    const dup = await env.DB.prepare('SELECT user_id FROM local_accounts WHERE username_lc=?').bind(usernameLc).first();
+    if (dup) return json({ ok: false, code: 'USERNAME_TAKEN', error: '用户名已被使用' }, 409, env);
+    const salt = randomHex(16);
+    const passwordHash = await pbkdf2Hash(password, salt);
+    const ins = await env.DB.prepare(
+      'INSERT INTO users (provider,provider_user_id,display_name,avatar_url,created_at,last_login_at) VALUES (?,?,?,?,?,?)'
+    ).bind('local', usernameLc, username, '', now, now).run();
+    userId = ins && ins.meta && ins.meta.last_row_id;
+    if (!userId) {
+      const row = await env.DB.prepare('SELECT id FROM users WHERE provider=? AND provider_user_id=?').bind('local', usernameLc).first();
+      userId = row && row.id;
+    }
+    if (!userId) throw new Error('创建账号失败');
+    await env.DB.prepare(
+      'INSERT INTO local_accounts (user_id,username,username_lc,email,email_lc,password_hash,password_salt,approved,ip_hash,created_at,approved_at) VALUES (?,?,?,?,?,?,?,0,?,?,0)'
+    ).bind(userId, username, usernameLc, email, emailLc, passwordHash, salt, ipHash, now).run();
+    await env.DB.prepare(
+      'INSERT OR IGNORE INTO user_profiles (user_id,email,provider_name,provider_avatar,custom_name,custom_avatar,updated_at) VALUES (?,?,?,?,0,0,?)'
+    ).bind(userId, email, username, '', now).run();
+    const urow = await env.DB.prepare(
+      'SELECT u.id,u.provider,u.provider_user_id,u.display_name,u.avatar_url,p.email,la.approved FROM users u LEFT JOIN user_profiles p ON p.user_id=u.id LEFT JOIN local_accounts la ON la.user_id=u.id WHERE u.id=?'
+    ).bind(userId).first();
+    const cookie = await createSession(env, userId, request, now);
+    const user = urow ? sessionUserFromRow(urow) : { id: userId, provider: 'local', name: username, avatar: '', email, approved: false };
+    return json({ ok: true, user, pendingEmailApproval: true, message: '注册成功，已自动登录。请用你自己的邮箱给管理员发确认邮件；管理员在后台同意邮箱后即可提交校正、删班等操作。' }, 201, env, { 'Set-Cookie': cookie });
+  } catch (e) {
+    try {
+      if (userId) {
+        await env.DB.prepare('DELETE FROM sessions WHERE user_id=?').bind(userId).run();
+        await env.DB.prepare('DELETE FROM local_accounts WHERE user_id=?').bind(userId).run();
+        await env.DB.prepare('DELETE FROM user_profiles WHERE user_id=?').bind(userId).run();
+        await env.DB.prepare('DELETE FROM users WHERE id=?').bind(userId).run();
+      }
+    } catch (_) {}
+    const msg = String(e && e.message || e);
+    if (/UNIQUE|constraint/i.test(msg)) return json({ ok: false, code: 'USERNAME_TAKEN', error: '用户名已被使用' }, 409, env);
+    if (msg === '创建账号失败') return json({ ok: false, error: msg }, 500, env);
+    return json({ ok: false, error: '注册失败：' + msg }, 500, env);
+  }
+}
+async function loginLocal(request, env) {
+  const bad = originError(request, env);
+  if (bad) return bad;
+  if (!env.DB) return json({ ok: false, error: 'D1 未绑定' }, 503, env);
+  let body;
+  try { body = await request.json(); } catch { return json({ ok: false, error: '请求体不是合法 JSON' }, 400, env); }
+  const username = normUsername(body.username);
+  const password = String(body.password || '');
+  if (!username || !password) return json({ ok: false, error: '请输入用户名和密码' }, 400, env);
+  const ip = request.headers.get('CF-Connecting-IP') ||
+    String(request.headers.get('X-Forwarded-For') || '').split(',')[0].trim() || 'local';
+  const tv = await verifyTurnstile(env, body.turnstileToken, ip);
+  if (!tv.ok) return json({ ok: false, code: 'TURNSTILE_FAILED', error: tv.error }, tv.status, env);
+  const row = await env.DB.prepare(
+    'SELECT u.id,u.provider,u.provider_user_id,u.display_name,u.avatar_url,p.email,la.password_hash,la.password_salt,la.approved FROM local_accounts la JOIN users u ON u.id=la.user_id LEFT JOIN user_profiles p ON p.user_id=u.id WHERE la.username_lc=?'
+  ).bind(username.toLowerCase()).first();
+  if (!row) return json({ ok: false, error: '用户名或密码错误' }, 401, env);
+  const hash = await pbkdf2Hash(password, row.password_salt);
+  if (hash !== row.password_hash) return json({ ok: false, error: '用户名或密码错误' }, 401, env);
+  const now = Date.now();
+  await env.DB.prepare('UPDATE users SET last_login_at=? WHERE id=?').bind(now, row.id).run();
+  const cookie = await createSession(env, row.id, request, now);
+  return json({ ok: true, user: sessionUserFromRow(row) }, 200, env, { 'Set-Cookie': cookie });
+}
+function adminKeyOk(request, env) {
+  const expected = String(env.ADMIN_KEY || '');
+  const got = String(request.headers.get('X-Admin-Key') || '');
+  if (!expected || !got || expected.length !== got.length) return false;
+  let diff = 0;
+  for (let i = 0; i < expected.length; i++) diff |= expected.charCodeAt(i) ^ got.charCodeAt(i);
+  return diff === 0;
+}
+async function adminPending(request, env) {
+  if (!env.ADMIN_KEY) return json({ ok: false, error: '未配置 ADMIN_KEY' }, 503, env);
+  if (!env.DB) return json({ ok: false, error: 'D1 未绑定' }, 503, env);
+  if (!adminKeyOk(request, env)) return json({ ok: false, error: '管理员密钥错误' }, 401, env);
+  const r = await env.DB.prepare(
+    'SELECT la.user_id,la.username,la.email,la.approved,la.created_at,u.display_name FROM local_accounts la JOIN users u ON u.id=la.user_id WHERE la.approved=0 ORDER BY la.created_at DESC LIMIT 100'
+  ).all();
+  return json({ ok: true, items: ((r && r.results) || []).map((x) => ({ userId: Number(x.user_id), username: x.username, email: x.email || '', createdAt: Number(x.created_at) || 0 })) }, 200, env);
+}
+async function adminReview(request, env, approve) {
+  if (!env.ADMIN_KEY) return json({ ok: false, error: '未配置 ADMIN_KEY' }, 503, env);
+  if (!env.DB) return json({ ok: false, error: 'D1 未绑定' }, 503, env);
+  if (!adminKeyOk(request, env)) return json({ ok: false, error: '管理员密钥错误' }, 401, env);
+  let body;
+  try { body = await request.json(); } catch { return json({ ok: false, error: '请求体不是合法 JSON' }, 400, env); }
+  const userId = Number(body.userId);
+  if (!Number.isInteger(userId) || userId <= 0) return json({ ok: false, error: '缺少 userId' }, 400, env);
+  const row = await env.DB.prepare('SELECT user_id,approved FROM local_accounts WHERE user_id=?').bind(userId).first();
+  if (!row) return json({ ok: false, error: '找不到这个注册账号' }, 404, env);
+  if (approve) {
+    if (!Number(row.approved)) {
+      await env.DB.prepare('UPDATE local_accounts SET approved=1,approved_at=? WHERE user_id=?').bind(Date.now(), userId).run();
+    }
+    return json({ ok: true, userId, approved: true }, 200, env);
+  }
+  if (Number(row.approved)) return json({ ok: false, error: '已通过审核的账号不能在这里拒绝' }, 409, env);
+  await env.DB.prepare('DELETE FROM sessions WHERE user_id=?').bind(userId).run();
+  await env.DB.prepare('DELETE FROM user_profiles WHERE user_id=?').bind(userId).run();
+  await env.DB.prepare('DELETE FROM local_accounts WHERE user_id=?').bind(userId).run();
+  await env.DB.prepare('DELETE FROM users WHERE id=?').bind(userId).run();
+  return json({ ok: true, userId, rejected: true }, 200, env);
+}
 async function verifyTurnstile(env, token, ip) {
   if (!env.TURNSTILE_SECRET) return { ok: false, status: 503, error: '未配置 Turnstile Secret' };
   if (!String(token || '').trim()) return { ok: false, status: 400, error: '请先完成人机验证' };
@@ -598,6 +761,7 @@ async function profileUpdate(request, env) {
   if (bad) return bad;
   const user = await getSessionUser(request, env);
   if (!user) return json({ ok: false, code: 'AUTH_REQUIRED', error: '请先登录后再修改资料' }, 401, env);
+  if (user.approved === false) return json({ ok: false, code: 'PENDING_APPROVAL', error: '邮箱待管理员同意后才能修改资料' }, 403, env);
   let body;
   try { body = await request.json(); } catch { return json({ ok: false, error: '请求体不是合法 JSON' }, 400, env); }
   const ip = request.headers.get('CF-Connecting-IP') ||
@@ -647,7 +811,7 @@ async function profileUpdate(request, env) {
 
 const EVENT_SELECT = "SELECT e.*,u.provider,u.display_name,u.avatar_url,u.provider_user_id,p.email,EXISTS(SELECT 1 FROM trip_events r WHERE r.action='restore' AND r.ref_event_id=e.id) AS restored FROM trip_events e LEFT JOIN users u ON u.id=e.user_id LEFT JOIN user_profiles p ON p.user_id=e.user_id";
 function publicEvent(row) {
-  const email = row.email || (row.provider === 'email' ? row.provider_user_id : '');
+  const email = row.provider === 'local' ? '' : (row.email || (row.provider === 'email' ? row.provider_user_id : ''));
   const name = row.display_name && !String(row.display_name).includes('@') ? String(row.display_name) : (row.user_id ? '用户' + row.user_id : '系统记录');
   return {
     id: Number(row.id), action: row.action, lineId: row.line_id, lineName: row.line_name || '',
@@ -712,6 +876,7 @@ async function restoreEvent(request, env) {
   if (bad) return bad;
   const user = await getSessionUser(request, env);
   if (!user) return json({ ok: false, code: 'AUTH_REQUIRED', error: '请先登录后再恢复删班' }, 401, env);
+  if (user.approved === false) return json({ ok: false, code: 'PENDING_APPROVAL', error: '邮箱待管理员同意后才能恢复删班' }, 403, env);
   let body;
   try { body = await request.json(); } catch { return json({ ok: false, error: '请求体不是合法 JSON' }, 400, env); }
   const ip = request.headers.get('CF-Connecting-IP') ||
@@ -804,8 +969,9 @@ async function postReports(request, env) {
     String(request.headers.get('X-Forwarded-For') || '').split(',')[0].trim() || 'local';
   const user = await getSessionUser(request, env);
   if (!user) {
-    return json({ ok: false, code: 'AUTH_REQUIRED', error: '请先使用 Google / GitHub / QQ / X / 邮箱登录后再提交校正或删班' }, 401, env);
+    return json({ ok: false, code: 'AUTH_REQUIRED', error: '请先使用 Google / GitHub / QQ / X / 邮箱 / 用户名密码登录后再提交校正或删班' }, 401, env);
   }
+  if (user.approved === false) return json({ ok: false, code: 'PENDING_APPROVAL', error: '邮箱待管理员同意后才能提交校正或删班' }, 403, env);
   const tv = await verifyTurnstile(env, body.turnstileToken, ip);
   if (!tv.ok) return json({ ok: false, code: 'TURNSTILE_FAILED', error: tv.error }, tv.status, env);
   const line = String(body.lineId || '').trim();
@@ -1747,6 +1913,22 @@ async function handleApi(request, env) {
     if (request.method !== 'POST') return json({ ok: false, error: '方法不支持' }, 405, env);
     return restoreEvent(request, env);
   }
+  if (p === '/api/auth/register') {
+    if (request.method !== 'POST') return json({ ok: false, error: '方法不支持' }, 405, env);
+    return registerLocal(request, env);
+  }
+  if (p === '/api/auth/login') {
+    if (request.method !== 'POST') return json({ ok: false, error: '方法不支持' }, 405, env);
+    return loginLocal(request, env);
+  }
+  if (p === '/api/admin/pending') {
+    if (request.method !== 'GET') return json({ ok: false, error: '方法不支持' }, 405, env);
+    return adminPending(request, env);
+  }
+  if (p === '/api/admin/approve' || p === '/api/admin/reject') {
+    if (request.method !== 'POST') return json({ ok: false, error: '方法不支持' }, 405, env);
+    return adminReview(request, env, p === '/api/admin/approve');
+  }
   if (p === '/api/auth/email/start') {
     if (request.method !== 'POST') return json({ ok: false, error: '方法不支持' }, 405, env);
     return emailStart(request, env);
@@ -1827,6 +2009,10 @@ export const __test = {
   exchangeGithub,
   emailStart,
   emailVerify,
+  registerLocal,
+  loginLocal,
+  adminPending,
+  adminReview,
   upsertUser,
   createSession,
   profileUpdate,

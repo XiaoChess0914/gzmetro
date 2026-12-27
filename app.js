@@ -31,6 +31,7 @@ function writeGate(action) {
   if (backupReadOnly()) return 'GitHub Pages 备用站只读，请到主站登录后使用' + action;
   if (authRequired() && !state.authReady) return '登录服务加载中，请稍后重试';
   if (authRequired() && !isLoggedIn()) return '请先登录后再' + action;
+  if (authRequired() && isLoggedIn() && state.user.approved === false) return '邮箱待管理员同意后才能' + action;
   return '';
 }
 function canWriteNow() { return !writeGate('校正'); }
@@ -166,6 +167,19 @@ function showCalibMessage(msg) {
   const note = $('#calibNote');
   if (note) note.textContent = msg;
 }
+function adminContactEmail() {
+  const cfg = state.authConfig || {};
+  return String(cfg.contactEmail || (SYNC && SYNC.adminEmail) || (typeof window !== 'undefined' && window.GZ_SYNC && window.GZ_SYNC.adminEmail) || '').trim();
+}
+function adminMailtoLink(user) {
+  const to = adminContactEmail();
+  if (!to) return '';
+  const uname = user && user.name ? user.name : '';
+  const email = user && user.email ? user.email : '';
+  const subject = '广州地铁推演账号邮箱确认 - ' + uname;
+  const body = '管理员你好：\n\n我已注册广州地铁推演账号，请同意我的邮箱。\n用户名：' + uname + '\n注册邮箱：' + email + '\n\n谢谢。';
+  return 'mailto:' + to + '?subject=' + encodeURIComponent(subject) + '&body=' + encodeURIComponent(body);
+}
 function renderAuthModal(forceProfile) {
   const user = state.user;
   const logged = $('#authLogged');
@@ -212,7 +226,7 @@ function renderAuthModal(forceProfile) {
       if (!providers.qq) missing.push('QQ');
       if (!providers.x) missing.push('X');
       if (!emailOk) missing.push('邮箱');
-      pNote.textContent = missing.length ? '未配置：' + missing.join(' / ') + '（需要在 Cloudflare 环境变量里设置）' : '';
+      pNote.textContent = missing.length ? '未配置：' + missing.join(' / ') + '（可在下方用用户名/密码登录）' : '';
     }
   }
   const tv = $('#authTurnstile');
@@ -226,6 +240,24 @@ function renderAuthModal(forceProfile) {
     const am = $('#authModal');
     if (showProfileTv && (!am || !am.hidden)) mountTurnstileWidget('profile');
   }
+  const statusEl = $('#authEmailStatus');
+  const mailBtn = $('#authMailAdmin');
+  const emailApproved = !user || user.approved !== false;
+  if (statusEl) {
+    if (!user) statusEl.textContent = '';
+    else if (!emailApproved) {
+      const to = adminContactEmail();
+      statusEl.textContent = '邮箱还未被管理员同意。请用你自己的邮箱发确认邮件到 ' + (to || '管理员邮箱') + '，管理员在后台点“同意邮箱”后即可提交校正、删班等操作。';
+    } else statusEl.textContent = '邮箱已由管理员同意，可以使用全部写入功能。';
+  }
+  if (mailBtn) {
+    mailBtn.hidden = !user || emailApproved;
+    if (user && !emailApproved) {
+      const to = adminContactEmail();
+      mailBtn.textContent = to ? '用我的邮箱发确认邮件给 ' + to : '未配置管理员邮箱';
+      mailBtn.disabled = !to;
+    }
+  }
   const note = $('#authNote');
   if (note && state.authError) note.textContent = state.authError;
 }
@@ -235,7 +267,7 @@ function refreshAuthUI() {
     btn.hidden = !authOnMain();
     if (authOnMain()) {
       const u = state.user;
-      btn.textContent = u ? (u.name || '已登录') : '登录';
+      btn.textContent = u ? ((u.name || '已登录') + (u.approved === false ? '（邮箱待同意）' : '')) : '登录';
       btn.title = u ? '已登录，点击查看账号' : '登录后可使用校正和删班';
     }
   }
@@ -325,6 +357,57 @@ async function authVerifyEmailCode() {
     renderCalib();
   } catch (e) {
     setAuthNote('登录失败：' + ((e && e.message) || e));
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+async function authLoginLocal() {
+  const username = String(($('#authUsername') && $('#authUsername').value) || '').trim();
+  const password = String(($('#authPassword') && $('#authPassword').value) || '');
+  if (!username || !password) { setAuthNote('请输入用户名和密码'); return; }
+  if (!SYNC || typeof SYNC.login !== 'function') { setAuthNote('本地登录服务未加载'); return; }
+  if (state.turnstileSiteKey && !currentTurnstileToken('login')) { setAuthNote('请先完成人机验证'); return; }
+  const btn = $('#authLogin');
+  if (btn) btn.disabled = true;
+  try {
+    const r = await SYNC.login(username, password, currentTurnstileToken('login'));
+    state.user = (r && r.user) || null;
+    state.authError = '';
+    refreshAuthUI();
+    renderAuthModal();
+    hideModal('#authModal');
+    if (state.line) refreshRemote();
+    renderCalib();
+  } catch (e) {
+    setAuthNote('登录失败：' + ((e && e.message) || e));
+  } finally {
+    if (btn) btn.disabled = false;
+    resetTurnstile('login');
+  }
+}
+async function authRegisterLocal() {
+  const username = String(($('#authRegUsername') && $('#authRegUsername').value) || '').trim();
+  const email = String(($('#authRegEmail') && $('#authRegEmail').value) || '').trim();
+  const password = String(($('#authRegPassword') && $('#authRegPassword').value) || '');
+  if (!username || !email || !password) { setAuthNote('请填写用户名、联系邮箱和密码'); return; }
+  if (!SYNC || typeof SYNC.register !== 'function') { setAuthNote('本地注册服务未加载'); return; }
+  if (state.turnstileSiteKey && !currentTurnstileToken('login')) { setAuthNote('请先完成人机验证'); return; }
+  const btn = $('#authRegister');
+  if (btn) btn.disabled = true;
+  try {
+    const r = await SYNC.register({ username, email, password, turnstileToken: currentTurnstileToken('login') });
+    if (r && r.user) { state.user = r.user; state.authError = ''; }
+    setAuthNote((r && r.message) || '注册成功，已自动登录。请用你自己的邮箱给管理员发确认邮件。');
+    const rp = $('#authRegPassword'); if (rp) rp.value = '';
+    const box = $('#authRegisterBox'); if (box) box.hidden = true;
+    resetTurnstile('login');
+    refreshAuthUI();
+    renderAuthModal();
+    if (state.line) refreshRemote();
+    renderCalib();
+    if (state.turnstileSiteKey) loadTurnstileScript().then((ok) => { if (ok) mountTurnstileWidget('login'); });
+  } catch (e) {
+    setAuthNote('注册失败：' + ((e && e.message) || e));
   } finally {
     if (btn) btn.disabled = false;
   }
@@ -1800,7 +1883,7 @@ function renderCalib() {
     const ltxt = $('#calibLoginText');
     if (ltxt) ltxt.textContent = gate || '登录后可以校正和删班';
     const lbtn = $('#calibLoginBtn');
-    if (lbtn) lbtn.hidden = backupReadOnly() || !gate;
+    if (lbtn) lbtn.hidden = backupReadOnly() || !gate || isLoggedIn();
   }
   const tv = $('#calibTurnstile');
   if (tv) {
@@ -3296,6 +3379,18 @@ function bindUI() {
   if (authSend) authSend.addEventListener('click', authSendEmailCode);
   const authVerify = $('#authVerify');
   if (authVerify) authVerify.addEventListener('click', authVerifyEmailCode);
+  const authLogin = $('#authLogin');
+  if (authLogin) authLogin.addEventListener('click', authLoginLocal);
+  const authRegister = $('#authRegister');
+  if (authRegister) authRegister.addEventListener('click', authRegisterLocal);
+  const authMailAdmin = $('#authMailAdmin');
+  if (authMailAdmin) authMailAdmin.addEventListener('click', () => {
+    const link = adminMailtoLink(state.user);
+    if (!link) { setAuthNote('未配置管理员邮箱，请联系站长'); return; }
+    location.href = link;
+  });
+  const authShowRegister = $('#authShowRegister');
+  if (authShowRegister) authShowRegister.addEventListener('click', () => { const b = $('#authRegisterBox'); if (b) b.hidden = !b.hidden; });
   const authLogoutBtn = $('#authLogout');
   if (authLogoutBtn) authLogoutBtn.addEventListener('click', authLogout);
   const calibLoginBtn = $('#calibLoginBtn');
@@ -3469,7 +3564,7 @@ async function main() {
     state.data.lines.find((l) => l.code === '1') || state.data.lines[0];
   selectLine(line, wantSt);
   state.day = dayTypeOf(nowSim());
-  globalThis.__gz = { state, selectLine, selectStation, renderMap, renderPanel, nowSim, tick, trainPos, dwellFor, depsFor, activeTrains, stationDwell, originDwellFor, dirShift, dirAnchor, remoteFor, refreshRemote, refreshStatus, renderStatus, normalizeStatus, activeStatus, statusLineInfo, statusWhen, normalizeNotices, activeNotices, noticeAt, stationEffect, lineEffect, noticeLabel, noticeWhen, refreshNotices, renderDataState, renderCalibTrains, calibrationInput, nextArrivalsAt, applyCalibration, clearCalibration, renderCalib, todayKeyShanghai, dwellWith, ensureExp, offsetsOf, dwellBase, lineBadgeHTML, applyTheme, cycleTheme, jumpToTime, resetToNow, currentTimeInput, setSpeed, showModal, hideModal, hideAllModals, openSpeedModal, openTimeModal, openNetModal, attachTimetable, ttUsable, dropTrip, isDroppedTrip, localDrops, remoteDrops, refreshWeather, initAuth, refreshAuthUI, renderAuthModal, openAuthModal, authSendEmailCode, authVerifyEmailCode, authLogout, resetTurnstile, writeGate, authRequired, backupReadOnly, isLoggedIn, authOnMain, mountTurnstileWidget, currentTurnstileToken, openLogModal, closeLogModal, loadLogs, renderLogList, restoreLogEvent, saveProfile, askConfirm, resolveConfirm, onProfileAvatarFileChange, resetProfileAvatar };
+  globalThis.__gz = { state, selectLine, selectStation, renderMap, renderPanel, nowSim, tick, trainPos, dwellFor, depsFor, activeTrains, stationDwell, originDwellFor, dirShift, dirAnchor, remoteFor, refreshRemote, refreshStatus, renderStatus, normalizeStatus, activeStatus, statusLineInfo, statusWhen, normalizeNotices, activeNotices, noticeAt, stationEffect, lineEffect, noticeLabel, noticeWhen, refreshNotices, renderDataState, renderCalibTrains, calibrationInput, nextArrivalsAt, applyCalibration, clearCalibration, renderCalib, todayKeyShanghai, dwellWith, ensureExp, offsetsOf, dwellBase, lineBadgeHTML, applyTheme, cycleTheme, jumpToTime, resetToNow, currentTimeInput, setSpeed, showModal, hideModal, hideAllModals, openSpeedModal, openTimeModal, openNetModal, attachTimetable, ttUsable, dropTrip, isDroppedTrip, localDrops, remoteDrops, refreshWeather, initAuth, refreshAuthUI, renderAuthModal, openAuthModal, authSendEmailCode, authVerifyEmailCode, authLoginLocal, authRegisterLocal, authLogout, resetTurnstile, writeGate, authRequired, backupReadOnly, isLoggedIn, authOnMain, mountTurnstileWidget, currentTurnstileToken, openLogModal, closeLogModal, loadLogs, renderLogList, restoreLogEvent, saveProfile, askConfirm, resolveConfirm, onProfileAvatarFileChange, resetProfileAvatar };
   initAuth();
   tick(true);
   initStatus();

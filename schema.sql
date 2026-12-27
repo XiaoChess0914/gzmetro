@@ -82,6 +82,42 @@ CREATE TABLE IF NOT EXISTS user_profiles (
   updated_at INTEGER NOT NULL DEFAULT 0
 );
 
+-- 本机注册账号：注册后立即可登录；approved=1 表示管理员已同意邮箱，解锁写入功能。
+CREATE TABLE IF NOT EXISTS local_accounts (
+  user_id INTEGER PRIMARY KEY,
+  username TEXT NOT NULL,
+  username_lc TEXT NOT NULL UNIQUE,
+  email TEXT NOT NULL DEFAULT '',
+  email_lc TEXT NOT NULL DEFAULT '',
+  password_hash TEXT NOT NULL,
+  password_salt TEXT NOT NULL,
+  approved INTEGER NOT NULL DEFAULT 0,
+  ip_hash TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  approved_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_local_accounts_approved
+  ON local_accounts (approved, created_at);
+
+CREATE INDEX IF NOT EXISTS idx_local_accounts_ip
+  ON local_accounts (ip_hash, created_at);
+
+-- 旧版注册通知邮件配额表（新流程不再使用，保留以兼容旧数据库）。
+CREATE TABLE IF NOT EXISTS registration_mail_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ip_hash TEXT NOT NULL,
+  email_lc TEXT NOT NULL DEFAULT '',
+  username_lc TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_registration_mail_log_ip
+  ON registration_mail_log (ip_hash, created_at);
+
+CREATE INDEX IF NOT EXISTS idx_registration_mail_log_email
+  ON registration_mail_log (email_lc, created_at);
+
 -- 公开操作日志：只追加；不存完整邮箱快照，读取时从用户资料关联并打码。
 CREATE TABLE IF NOT EXISTS trip_events (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

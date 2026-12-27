@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>广州地铁推演 · 邮箱同意</title>
+<style>
+  :root{--bg:#070d18;--panel:#0e1726;--line:#243247;--text:#e8eef8;--muted:#8ea0b8;--brand:#37d3a0;--danger:#ff6b6b;--warn:#ffc857}
+  *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,"Segoe UI",sans-serif}
+  .wrap{max-width:860px;margin:0 auto;padding:28px 16px 48px}
+  h1{font-size:24px;margin:0 0 6px}p.lead{color:var(--muted);margin:0 0 20px;line-height:1.6}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:16px}
+  .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+  input{flex:1;min-width:220px;background:#0a1422;border:1px solid #33475f;color:var(--text);border-radius:10px;padding:11px 12px;font-size:15px;outline:none}
+  input:focus{border-color:var(--brand)}
+  button{cursor:pointer;border:0;border-radius:10px;padding:11px 14px;font-size:14px;font-weight:600;background:#1c2b40;color:var(--text)}
+  button.primary{background:var(--brand);color:#042117}button.danger{background:#4a1c24;color:#ffb3b3}
+  button:disabled{opacity:.45;cursor:default}
+  .msg{min-height:22px;margin-top:10px;color:var(--warn);font-size:13px;line-height:1.5}.msg.ok{color:var(--brand)}.msg.err{color:var(--danger)}
+  .item{display:flex;gap:12px;justify-content:space-between;align-items:flex-start;border-top:1px solid var(--line);padding:14px 0}.item:first-child{border-top:0}
+  .who{font-size:17px;font-weight:700;word-break:break-all}.meta{color:var(--muted);font-size:13px;line-height:1.7;word-break:break-all}
+  .actions{display:flex;gap:8px;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end}
+  .empty{color:var(--muted);padding:18px 0;text-align:center}
+  .hint{color:var(--muted);font-size:12px;line-height:1.7;margin-top:8px}
+  @media(max-width:640px){.item{flex-direction:column}.actions{width:100%;justify-content:stretch}.actions button{flex:1}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>邮箱同意</h1>
+  <p class="lead">这里显示已注册但邮箱还未被管理员同意的账号。用户注册后已经可以立即登录和浏览；请等用户用自己的邮箱发确认邮件给你，核对邮件后在这里点“同意邮箱”，即可解锁提交校正、删班或恢复。</p>
+  <div class="card">
+    <div class="row">
+      <input id="adminKey" type="password" autocomplete="off" placeholder="输入 ADMIN_KEY 管理员密钥">
+      <button id="loadBtn" class="primary" type="button">加载待同意邮箱</button>
+    </div>
+    <div id="msg" class="msg"></div>
+    <div class="hint">管理员密钥不会保存在页面源码里；这里只在当前浏览器会话内记住。不要把密钥发给别人或写进公开仓库。</div>
+  </div>
+  <div class="card">
+    <div class="row" style="justify-content:space-between;margin-bottom:8px">
+      <strong id="count">待同意邮箱：—</strong>
+      <button id="refreshBtn" type="button">刷新</button>
+    </div>
+    <div id="list" class="empty">输入管理员密钥并点击“加载待同意邮箱”。</div>
+  </div>
+</div>
+<script src="sync-config.js"></script>
+<script>
+(function(){
+  var API = ((window.GZ_SYNC && window.GZ_SYNC.url) || '/api').replace(/\/+$/, '');
+  var keyInput = document.getElementById('adminKey');
+  var listEl = document.getElementById('list');
+  var msgEl = document.getElementById('msg');
+  var countEl = document.getElementById('count');
+  var loadBtn = document.getElementById('loadBtn');
+  var refreshBtn = document.getElementById('refreshBtn');
+  var SAVED = 'gzmetro.admin.key';
+  try { var k = sessionStorage.getItem(SAVED); if (k) keyInput.value = k; } catch (e) {}
+  function esc(v) {
+    return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) {
+      return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
+    });
+  }
+  function say(text, kind) {
+    msgEl.textContent = text || '';
+    msgEl.className = 'msg' + (kind ? ' ' + kind : '');
+  }
+  function fmtTime(ms) {
+    if (!ms) return '—';
+    try { return new Date(ms).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false }); }
+    catch (e) { return new Date(ms).toLocaleString(); }
+  }
+  function currentKey() {
+    return String((keyInput && keyInput.value) || '').trim();
+  }
+  function saveKey() {
+    try { sessionStorage.setItem(SAVED, currentKey()); } catch (e) {}
+  }
+  async function api(path, options) {
+    var key = currentKey();
+    if (!key) throw new Error('请先输入管理员密钥');
+    var res = await fetch(API + path, Object.assign({}, options || {}, {
+      headers: Object.assign({ 'X-Admin-Key': key, 'Accept': 'application/json' }, (options && options.headers) || {})
+    }));
+    var text = await res.text();
+    var data = null;
+    try { data = text ? JSON.parse(text) : null; } catch (e) {}
+    if (!res.ok || !data || data.ok === false) {
+      var err = (data && data.error) || ('请求失败（' + res.status + '）');
+      var ex = new Error(err); ex.status = res.status; throw ex;
+    }
+    return data;
+  }
+  function render(items) {
+    countEl.textContent = '待同意邮箱：' + items.length;
+    if (!items.length) {
+      listEl.className = 'empty';
+      listEl.textContent = '当前没有待同意邮箱的账号。';
+      return;
+    }
+    listEl.className = '';
+    listEl.innerHTML = items.map(function (it) {
+      return '<div class="item" data-user="' + esc(it.userId) + '">' +
+        '<div><div class="who">' + esc(it.username || '（无用户名）') + '</div>' +
+        '<div class="meta">注册邮箱：' + esc(it.email || '（未填写）') + '<br>注册时间：' + esc(fmtTime(it.createdAt)) + ' · 用户 ID：' + esc(it.userId) + '</div></div>' +
+        '<div class="actions">' +
+        '<button type="button" class="primary" data-act="approve" data-user="' + esc(it.userId) + '">同意邮箱</button>' +
+        '<button type="button" class="danger" data-act="reject" data-user="' + esc(it.userId) + '">拒绝</button>' +
+        '</div></div>';
+    }).join('');
+  }
+  async function load() {
+    var key = currentKey();
+    if (!key) { say('请先输入管理员密钥', 'err'); return; }
+    saveKey();
+    loadBtn.disabled = true; refreshBtn.disabled = true;
+    say('正在加载待同意邮箱…');
+    try {
+      var data = await api('/admin/pending');
+      var items = (data && data.items) || [];
+      render(items);
+      say('已加载 ' + items.length + ' 条待同意邮箱账号', 'ok');
+    } catch (e) {
+      listEl.className = 'empty';
+      listEl.textContent = '加载失败';
+      countEl.textContent = '待审核：—';
+      say(e && e.message ? e.message : String(e), 'err');
+    } finally {
+      loadBtn.disabled = false; refreshBtn.disabled = false;
+    }
+  }
+  async function review(userId, approve, btn) {
+    if (approve) {
+      if (!confirm('确认同意这个用户的邮箱？同意后该用户即可使用校正、删班、恢复和修改资料。')) return;
+    } else {
+      if (!confirm('确认拒绝并删除这个注册申请？此操作不可恢复。')) return;
+    }
+    var buttons = listEl.querySelectorAll('button');
+    for (var i = 0; i < buttons.length; i++) buttons[i].disabled = true;
+    if (btn) btn.textContent = approve ? '处理中…' : '处理中…';
+    say(approve ? '正在同意邮箱…' : '正在拒绝…');
+    try {
+      await api(approve ? '/admin/approve' : '/admin/reject', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId: Number(userId) })
+      });
+      say(approve ? '已同意邮箱，账号现在可以使用写入功能。' : '已拒绝并删除申请。', 'ok');
+      await load();
+    } catch (e) {
+      say(e && e.message ? e.message : String(e), 'err');
+      var buttons2 = listEl.querySelectorAll('button');
+      for (var j = 0; j < buttons2.length; j++) buttons2[j].disabled = false;
+    }
+  }
+  loadBtn.addEventListener('click', load);
+  refreshBtn.addEventListener('click', load);
+  keyInput.addEventListener('keydown', function (e) { if (e.key === 'Enter') load(); });
+  listEl.addEventListener('click', function (e) {
+    var btn = e.target && e.target.closest ? e.target.closest('button[data-act]') : null;
+    if (!btn) return;
+    review(btn.getAttribute('data-user'), btn.getAttribute('data-act') === 'approve', btn);
+  });
+})();
+</script>
+</body>
+</html>

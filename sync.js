@@ -92,6 +92,20 @@
       body: JSON.stringify({ email: String(email || '').trim(), code: String(code || '').trim() }),
     });
   }
+  function register(payload) {
+    return request('/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload || {}),
+    });
+  }
+  function login(username, password, turnstileToken) {
+    return request('/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: String(username || '').trim(), password: String(password || ''), turnstileToken: String(turnstileToken || '') }),
+    });
+  }
   function profile(payload) {
     return request('/auth/profile', {
       method: 'POST',
@@ -126,7 +140,8 @@
   window.GZSync = {
     enabled, base, clientId, sameOrigin: same, canWriteOrigin: same,
     get, post, health, authConfig, me, logout, emailStart, emailVerify, loginUrl,
-    profile, events, restore,
+    register, login, profile, events, restore,
+    adminEmail: String(cfg.adminEmail || '').trim(),
     pollMs: Number(cfg.pollMs) || 30000,
   };
 })();
