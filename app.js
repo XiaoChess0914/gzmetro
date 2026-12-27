@@ -9,6 +9,16 @@ const rad = (d) => d * Math.PI / 180;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const ORIGIN_DWELL_MIN = 1.6;
 const LINE_MAX_KMH = { '十八号线': 160, '二十二号线': 160 };
+const NEW_LINE_OPEN_AT = Date.parse('2026-12-30T12:00:00+08:00');
+function previewNewLines() {
+  try {
+    const q = new URLSearchParams(location.search || '');
+    return q.get('preview') === '1' || q.get('preview') === 'new' || q.get('newlines') === '1';
+  } catch (_) { return false; }
+}
+function gateTime() {
+  return previewNewLines() ? NEW_LINE_OPEN_AT + 60000 : nowSim().getTime();
+}
 const CALIB_KEY = 'gzmetro.calib.v1';
 const DROPS_KEY = 'gzmetro.drops.v1';
 const THEME_KEY = 'gzmetro.theme.v1';
@@ -843,6 +853,7 @@ function jumpToTime(value) {
   state.day = dayTypeOf(t);
   depCache.clear();
   state.lastPanelSec = -1;
+  applyLineGate(false);
   tick(true);
   return true;
 }
@@ -853,6 +864,7 @@ function resetToNow() {
   state.day = dayTypeOf(new Date());
   depCache.clear();
   state.lastPanelSec = -1;
+  applyLineGate(false);
   setSpeed(1);
 }
 function dayTypeOf(d) { const w = d.getDay(); return w === 0 || w === 6 ? 'weekend' : 'weekday'; }
@@ -1224,10 +1236,16 @@ function spaceLocalDeps(dir, deps) {
   });
 }
 
+function isNewLineOpenDay() {
+  const line = state.line;
+  if (!line || !line.openAt) return false;
+  return todayKeyShanghai(nowSim()) === todayKeyShanghai(new Date(line.openAt));
+}
 function depsFor(dir, opts = {}) {
   const base = !!(opts && opts.base);
   const shift = base ? 0 : dirShift(dir);
-  const key = (dir.express ? 'E|' : 'L|') + state.line.id + '|' + (dir.tt ? 'T' + dir.tripNo + '|' : '') + dir.to + '|' + state.day + '|S' + shift.toFixed(3);
+  const openDay = isNewLineOpenDay();
+  const key = (dir.express ? 'E|' : 'L|') + state.line.id + '|' + (dir.tt ? 'T' + dir.tripNo + '|' : '') + dir.to + '|' + state.day + '|D' + todayKeyShanghai(nowSim()) + (openDay ? '|OPENDAY' : '') + '|S' + shift.toFixed(3);
   if (depCache.has(key)) return depCache.get(key);
   if (dir.depsExplicit) {
     let out = (dir.depsExplicit[fallbackDay(dir)] || dir.depsExplicit.weekday || []).slice();
@@ -1237,7 +1255,8 @@ function depsFor(dir, opts = {}) {
   }
   const segs = dir.hw[fallbackDay(dir)] || dir.hw.weekday || [[0, 5]];
   const out = [];
-  let t = dir.first;
+  // 2026-12-30 开通首日 12:00 起载客；此前不发车
+  let t = openDay ? Math.max(dir.first, 720) : dir.first;
   while (t <= dir.last + 1e-6 && out.length < 900) {
     out.push(t + shift);
     t += headwayAt(segs, t);
@@ -2074,8 +2093,40 @@ function weekendOnWeekday() {
 }
 function dataVerText() {
   const tt = state.data && state.data.ttInfo;
-  if (!tt || !tt.date) return '时刻表 ' + (state.data ? state.data.serviceDate : '--');
-  return '工作日运行图 ' + tt.date + ' · 周末按工作日排';
+  const base = (!tt || !tt.date) ? ('时刻表 ' + (state.data ? state.data.serviceDate : '--')) : ('工作日运行图 ' + tt.date + ' · 周末按工作日排');
+  const live = previewNewLines() || nowSim().getTime() >= NEW_LINE_OPEN_AT;
+  return base + ' · ' + (live ? (previewNewLines() ? '新线预览 12/13' : '含12/13新线') : '12/13新线 12/30 12:00 上线');
+}
+
+function lineAvailableAt(line, t) {
+  const ms = t instanceof Date ? t.getTime() : Number(t);
+  if (!Number.isFinite(ms)) return true;
+  if (line.openAt && ms < line.openAt) return false;
+  if (line.retireAt && ms >= line.retireAt) return false;
+  return true;
+}
+function filterLinesAt(lines, t) { return (lines || []).filter((l) => lineAvailableAt(l, t)); }
+function applyLineGate(force) {
+  const all = state.data && state.data._allLines;
+  if (!all || typeof document === 'undefined') return false;
+  if (!force && !$('#lineBar')) return false;
+  const lines = filterLinesAt(all, gateTime());
+  const sig = lines.map((l) => l.name + '#' + l.id).join('|');
+  if (!force && state._lineGateSig === sig) return false;
+  state._lineGateSig = sig;
+  state.data.lines = lines;
+  const current = state.line;
+  const keepName = current ? (current.stations[state.station] || {}).name : '';
+  const same = current && (lines.find((l) => l.name === current.name) || lines.find((l) => l.code === current.code));
+  depCache.clear();
+  state.calib = null;
+  state.drops = null;
+  if ($('#lineBar')) {
+    buildLineBar();
+    if (same) selectLine(same, keepName);
+    else selectLine(lines.find((l) => l.code === '1') || lines[0]);
+  }
+  return true;
 }
 
 function stationPairKm(a, b) {
@@ -2143,6 +2194,8 @@ function attachTimetable(data, doc) {
   const date = doc.date || '';
   let any = false;
   for (const line of data.lines) {
+    // 12/13 新线是合并线路，旧逐班运行图的站序只覆盖原线段，不能套用
+    if (line.openAt) continue;
     const spec = doc.lines[line.name];
     if (!spec || !spec.dirs) continue;
     let lineAny = false;
@@ -2614,6 +2667,152 @@ function lineBadgeHTML(line) {
   return '<div class="lineBadge' + (isLightHex(line.color) ? ' on-light' : '') + '" style="--c:' + line.color + '">' +
     '<b>' + lineBadgeMain(line) + '</b><span>' + lineBadgeSub(line) + '</span></div>';
 }
+let railRaf = 0;
+let railProgrammaticUntil = 0;
+let railSelectingFromScroll = false;
+let railRemoteTimer = 0;
+let railSnapTimer = 0;
+
+function railNow() { return globalThis.performance ? performance.now() : Date.now(); }
+function railLines() {
+  return Array.from(document.querySelectorAll('#lineBar .railLine'));
+}
+function updateRailPadding() {
+  const bar = $('#lineBar');
+  const items = railLines();
+  if (!bar || !items.length) return;
+  const h = bar.clientHeight || 0;
+  if (!h) return;
+  const first = items[0], last = items[items.length - 1];
+  const ih = first.offsetHeight || 33;
+  let pad = Math.max(0, (h - ih) / 2);
+  bar.style.paddingTop = pad + 'px';
+  bar.style.paddingBottom = pad + 'px';
+  // 用实际布局中心校正，避免按钮 border/padding 或缩放造成指针上下偏差
+  const br = bar.getBoundingClientRect();
+  const wrap = bar.closest ? bar.closest('.railWrap') : null;
+  const ptr = wrap ? wrap.querySelector('.railPointer') : null;
+  if (wrap && ptr && br && br.height) {
+    const wr = wrap.getBoundingClientRect();
+    if (wr) ptr.style.top = (br.top + br.height / 2 - wr.top) + 'px';
+  }
+  const fr = first.getBoundingClientRect();
+  if (br && fr && br.height) {
+    const firstCenter = fr.top + fr.height / 2 - br.top + bar.scrollTop;
+    const delta = firstCenter - h / 2;
+    if (Math.abs(delta) > 0.25) {
+      pad = Math.max(0, pad - delta);
+      bar.style.paddingTop = pad + 'px';
+      bar.style.paddingBottom = pad + 'px';
+    }
+    const lr = last.getBoundingClientRect();
+    if (lr && lr.height) {
+      const lastCenter = lr.top + lr.height / 2 - br.top + bar.scrollTop;
+      const maxScroll = bar.scrollHeight - h;
+      const lastVisual = lastCenter - maxScroll;
+      const dLast = lastVisual - h / 2;
+      if (Math.abs(dLast) > 0.25) {
+        const pb = Math.max(0, pad + dLast);
+        bar.style.paddingBottom = pb + 'px';
+      }
+    }
+  }
+}
+function updateRailVisuals() {
+  const bar = $('#lineBar');
+  const br = bar && bar.getBoundingClientRect ? bar.getBoundingClientRect() : null;
+  if (!bar || !br || !br.height) return;
+  const center = br.top + br.height / 2;
+  const half = Math.max(1, br.height / 2);
+  for (const item of railLines()) {
+    const r = item.getBoundingClientRect();
+    if (!r || !r.height) continue;
+    const d = Math.abs((r.top + r.bottom) / 2 - center);
+    const t = Math.min(1, d / half);
+    item.style.opacity = String(1 - t * 0.48);
+    item.style.transform = 'scale(' + (1 - t * 0.10).toFixed(3) + ')';
+  }
+}
+function nearestRailLine() {
+  const bar = $('#lineBar');
+  if (!bar) return null;
+  const items = railLines();
+  if (!items.length) return null;
+  if (bar.scrollTop <= 2) return items[0];
+  const maxTop = Math.max(0, bar.scrollHeight - bar.clientHeight);
+  if (maxTop > 0 && bar.scrollTop >= maxTop - 2) return items[items.length - 1];
+  const br = bar.getBoundingClientRect();
+  if (!br || !br.height) return null;
+  const center = br.top + br.height / 2;
+  let best = null, bestD = Infinity;
+  for (const item of items) {
+    const r = item.getBoundingClientRect();
+    if (!r || !r.height) continue;
+    const d = Math.abs((r.top + r.bottom) / 2 - center);
+    if (d < bestD) { bestD = d; best = item; }
+  }
+  return best;
+}
+function railScrollToItem(item, smooth) {
+  const bar = $('#lineBar');
+  if (!bar || !item || typeof bar.scrollTo !== 'function') return;
+  const br = bar.getBoundingClientRect ? bar.getBoundingClientRect() : null;
+  const cr = item.getBoundingClientRect ? item.getBoundingClientRect() : null;
+  if (!br || !cr || !br.height || !cr.height) return;
+  const delta = (cr.top + cr.height / 2) - (br.top + br.height / 2);
+  if (Math.abs(delta) < 0.5) return;
+  const maxTop = Math.max(0, bar.scrollHeight - bar.clientHeight);
+  const top = Math.max(0, Math.min(maxTop, bar.scrollTop + delta));
+  railProgrammaticUntil = railNow() + (smooth ? 520 : 90);
+  try { bar.scrollTo({ top, behavior: smooth ? 'smooth' : 'auto' }); }
+  catch (_) { bar.scrollTop = top; }
+}
+function revealRailLine(name) {
+  const item = railLines().find((el) => el.dataset.key === name);
+  if (item) railScrollToItem(item, true);
+}
+function scheduleRailSnap(delay) {
+  clearTimeout(railSnapTimer);
+  railSnapTimer = setTimeout(() => {
+    if (railProgrammaticUntil && railNow() < railProgrammaticUntil) return;
+    const key = state.line && state.line.name;
+    const item = railLines().find((el) => el.dataset.key === key);
+    if (!item) return;
+    railScrollToItem(item, false);
+    updateRailPadding();
+    updateRailVisuals();
+  }, delay == null ? 140 : delay);
+}
+function bindRailScroll() {
+  const bar = $('#lineBar');
+  if (!bar || bar.dataset.railBound === '1') return;
+  bar.dataset.railBound = '1';
+  const markUser = () => { railProgrammaticUntil = 0; };
+  bar.addEventListener('pointerdown', markUser, { passive: true });
+  bar.addEventListener('touchstart', markUser, { passive: true });
+  bar.addEventListener('wheel', markUser, { passive: true });
+  bar.addEventListener('scroll', () => {
+    updateRailVisuals();
+    if (railProgrammaticUntil && railNow() < railProgrammaticUntil) return;
+    if (railRaf) return;
+    const raf = globalThis.requestAnimationFrame || ((fn) => setTimeout(fn, 16));
+    railRaf = raf(() => {
+      railRaf = 0;
+      if (railProgrammaticUntil && railNow() < railProgrammaticUntil) return;
+      const item = nearestRailLine();
+      if (!item || !item.dataset.key) return;
+      const line = state.data.lines.find((l) => l.name === item.dataset.key);
+      if (!line || (state.line && state.line.name === line.name)) return;
+      railSelectingFromScroll = true;
+      try { selectLine(line, state.line ? state.line.stations[state.station]?.name : null); }
+      finally { railSelectingFromScroll = false; }
+      scheduleRailSnap(120);
+    });
+    scheduleRailSnap(160);
+  }, { passive: true });
+  window.addEventListener('resize', () => { updateRailPadding(); updateRailVisuals(); });
+}
+
 function buildLineBar() {
   const bar = $('#lineBar');
   bar.innerHTML = '';
@@ -2642,6 +2841,11 @@ function buildLineBar() {
     });
     bar.appendChild(b);
   }
+  bindRailScroll();
+  updateRailPadding();
+  updateRailVisuals();
+  const raf = globalThis.requestAnimationFrame || ((fn) => setTimeout(fn, 16));
+  raf(() => { updateRailPadding(); updateRailVisuals(); });
 }
 
 function pickStation(line, preferName) {
@@ -2665,7 +2869,13 @@ function selectLine(line, preferName) {
   state.view = { z: 1, x: 0, y: 0 };
   state.tip = null;
   $('#trainTip').hidden = true;
-  document.querySelectorAll('.railLine').forEach((c) => c.classList.toggle('active', c.dataset.key === line.name));
+  document.querySelectorAll('.railLine').forEach((c) => {
+    const active = c.dataset.key === line.name;
+    c.classList.toggle('active', active);
+    if (active) c.setAttribute('aria-current', 'true'); else c.removeAttribute('aria-current');
+  });
+  if (!railSelectingFromScroll) revealRailLine(line.name);
+  updateRailVisuals();
   const lineSel = $('#lineSelect');
   if (lineSel) lineSel.value = line.name;
   const sel = $('#stSelect');
@@ -2679,7 +2889,12 @@ function selectLine(line, preferName) {
   state.remote = null;
   state.remoteError = '';
   renderCalib();
-  if (syncEnabled()) refreshRemote();
+  if (syncEnabled()) {
+    if (railSelectingFromScroll) {
+      clearTimeout(railRemoteTimer);
+      railRemoteTimer = setTimeout(() => { if (syncEnabled()) refreshRemote(); }, 260);
+    } else refreshRemote();
+  }
   const hash = '#line=' + encodeURIComponent(line.name) + '&st=' + encodeURIComponent(line.stations[state.station].name);
   history.replaceState(null, '', hash);
 }
@@ -2690,6 +2905,9 @@ function renderMap() {
   const svg = $('#map');
   svg.innerHTML = '';
 
+  state.labelLayer = null;
+  state.proj = null;
+  state.geom = null;
   const world = svgEl('g', { id: 'world' });
   svg.appendChild(world);
   state.world = world;
@@ -2708,8 +2926,6 @@ function renderMap() {
   world.appendChild(svgEl('path', { d, class: 'mapLine', style: 'stroke:' + line.color }));
 
   const pts = line.stations.map((st) => stationXY(line, proj, st)).filter(Boolean);
-  const placed = [];
-  const labels = svgEl('g', { id: 'labels' });
   const dots = svgEl('g', { id: 'dots' });
   const order = line.stations.map((s, i) => i).sort((a, b) => {
     const pa = (a === state.station ? 3 : 0) + (line.stations[a].hc.length ? 2 : 0);
@@ -2747,9 +2963,39 @@ function renderMap() {
     dots.appendChild(g);
   });
 
-  // 站名：沿线法向优先，做简单碰撞避让
+  // 站名：屏幕空间固定字号，缩放时重新布局并避让
+  world.appendChild(dots);
+  const trains = svgEl('g', { id: 'trains' });
+  world.appendChild(trains);
+  state.trainLayer = trains;
+  state.labelLayer = svgEl('g', { id: 'labels' });
+  world.appendChild(state.labelLayer);
+  state._labelZ = (state.view && state.view.z) || 1;
+  renderLabelsInto(state.labelLayer);
+  updateTrains(nowSim());
+}
+
+function renderLabelsInto(layer) {
+  const line = state.line, proj = state.proj, geom = state.geom;
+  if (!layer || !line || !proj || !geom) return;
+  layer.innerHTML = '';
+  const z = (state.view && state.view.z) ? state.view.z : 1;
+  const inv = 1 / z;
   const boxes = [];
   const hit = (r) => boxes.some((b) => !(r.x + r.w < b.x || r.x > b.x + b.w || r.y + r.h < b.y || r.y > b.y + b.h));
+  // 站点圆点和选中环作为障碍，避免站名被线路标记盖住
+  for (let i = 0; i < line.stations.length; i++) {
+    const st = line.stations[i];
+    const xy = stationXY(line, proj, st);
+    if (!xy) continue;
+    const r = (i === state.station ? 14 : (st.hc && st.hc.length ? 7.2 : 5.2)) + 2;
+    boxes.push({ x: xy[0] - r, y: xy[1] - r, w: r * 2, h: r * 2 });
+  }
+  const order = line.stations.map((s, i) => i).sort((a, b) => {
+    const pa = (a === state.station ? 3 : 0) + (line.stations[a].hc.length ? 2 : 0);
+    const pb = (b === state.station ? 3 : 0) + (line.stations[b].hc.length ? 2 : 0);
+    return pb - pa || a - b;
+  });
   for (const i of order) {
     const st = line.stations[i];
     const xy = stationXY(line, proj, st);
@@ -2758,55 +3004,56 @@ function renderMap() {
     const selected = i === state.station;
     const transfer = st.hc && st.hc.length > 0;
     const name = st.name;
-    const w = name.length * 11.5 + 8, h = 15;
-    const pr = trainPos(line, line.dirs[0], 0);
-    // 用站点在路线上的切向求法向
-    const p1 = state.geom.ptAtS(clamp(st.s - 0.003, 0, 0.9999));
-    const p2 = state.geom.ptAtS(clamp(st.s + 0.003, 0, 0.9999));
+    const fs = transfer ? 11.5 : 10.5;
+    const wS = name.length * fs + 8, hS = 15;
+    const w = wS * inv, h = hS * inv;
+    const p1 = geom.ptAtS(clamp(st.s - 0.003, 0, 0.9999));
+    const p2 = geom.ptAtS(clamp(st.s + 0.003, 0, 0.9999));
     const q1 = proj(p1[0], p1[1]), q2 = proj(p2[0], p2[1]);
     let nx = -(q2[1] - q1[1]), ny = q2[0] - q1[0];
     const nl = Math.hypot(nx, ny) || 1; nx /= nl; ny /= nl;
     if (ny > 0) { nx = -nx; ny = -ny; }
+    const base = Math.max(21, (selected ? 14 : 8) * z + 12);
     const cands = [
-      [nx * 21, ny * 21], [-nx * 21, -ny * 21],
-      [nx * 13 + 10, ny * 13 - 10], [nx * 13 - 10, ny * 13 + 10],
-      [0, -19], [0, 19],
+      [nx * base, ny * base], [-nx * base, -ny * base],
+      [nx * base * 0.65 + base * 0.5, ny * base * 0.65 - base * 0.5],
+      [nx * base * 0.65 - base * 0.5, ny * base * 0.65 + base * 0.5],
+      [0, -Math.max(20, (selected ? 14 : 9) * z + 10)], [0, Math.max(20, (selected ? 14 : 9) * z + 10)],
     ];
     let rect = null;
-    for (const [dx, dy] of cands) {
-      const cx = x + dx, cy = y + dy;
+    for (const [dxS, dyS] of cands) {
+      const cx = x + dxS * inv, cy = y + dyS * inv;
       const r = { x: cx - w / 2, y: cy - h / 2, w, h };
       if (selected || !hit(r)) { rect = r; break; }
     }
     if (!rect) continue;
     boxes.push(rect);
+    const cx = rect.x + rect.w / 2, cy = rect.y + rect.h / 2;
+    const g = svgEl('g', { transform: 'translate(' + cx.toFixed(2) + ' ' + cy.toFixed(2) + ') scale(' + inv.toFixed(5) + ')' });
     if (selected) {
-      labels.appendChild(svgEl('rect', {
-        x: rect.x - 3, y: rect.y - 1, width: rect.w + 6, height: rect.h + 2, rx: 2, class: 'mapSelBox',
+      g.appendChild(svgEl('rect', {
+        x: -wS / 2 - 3, y: -hS / 2 - 1, width: wS + 6, height: hS + 2, rx: 2, class: 'mapSelBox',
       }));
     }
     const t = svgEl('text', {
-      x: rect.x + rect.w / 2, y: rect.y + rect.h / 2 + 0.5,
-      'text-anchor': 'middle', 'dominant-baseline': 'middle',
+      x: 0, y: 0.5, 'text-anchor': 'middle', 'dominant-baseline': 'middle',
       class: 'mapLabel' + (transfer ? ' transfer' : '') + (selected ? ' selected' : ''),
-      style: 'font-size:' + (transfer ? 11.5 : 10.5) + 'px',
+      style: 'font-size:' + fs + 'px',
       'font-weight': selected ? 700 : (transfer ? 600 : 400),
     });
     t.textContent = name;
-    labels.appendChild(t);
+    g.appendChild(t);
+    layer.appendChild(g);
   }
-  world.appendChild(labels);
-  world.appendChild(dots);
-  const trains = svgEl('g', { id: 'trains' });
-  world.appendChild(trains);
-  state.trainLayer = trains;
-  updateTrains(nowSim());
 }
-
 function applyView() {
   if (!state.world) return;
   const v = state.view;
   state.world.setAttribute('transform', 'translate(' + v.x.toFixed(2) + ' ' + v.y.toFixed(2) + ') scale(' + v.z.toFixed(3) + ')');
+  if (state.labelLayer && state.proj && state.geom && (state._labelZ == null || Math.abs(state._labelZ - v.z) > 0.001)) {
+    state._labelZ = v.z;
+    renderLabelsInto(state.labelLayer);
+  }
 }
 
 function svgPoint(evt) {
@@ -2867,24 +3114,28 @@ function updateTrains(now) {
       const p = state.geom.ptAtS(pos.s);
       const [x, y] = state.proj(p[0], p[1]);
       const g = svgEl('g', { class: 'trainDot' + (dir.express ? ' express' : '') + (pos.dwelling ? ' dwelling' : ''), style: 'cursor:pointer' });
+      const z = (state.view && state.view.z) ? state.view.z : 1;
+      const inv = 1 / z;
+      const dot = svgEl('g', { transform: 'translate(' + x.toFixed(2) + ' ' + y.toFixed(2) + ') scale(' + inv.toFixed(4) + ')' });
       const angle = trainAngle(line, state.proj, pos);
       if (dir.express) {
-        g.appendChild(svgEl('rect', { x: x - 5.2, y: y - 5.2, width: 10.4, height: 10.4, rx: 2, class: 'trainExpressMark' }));
-        const tx = svgEl('text', { x: x, y: y + 0.4, 'text-anchor': 'middle', 'dominant-baseline': 'middle', style: 'font-size:7.2px', class: 'trainExpressText' });
+        dot.appendChild(svgEl('rect', { x: -5.2, y: -5.2, width: 10.4, height: 10.4, rx: 2, class: 'trainExpressMark' }));
+        const tx = svgEl('text', { x: 0, y: 0.4, 'text-anchor': 'middle', 'dominant-baseline': 'middle', style: 'font-size:7.2px', class: 'trainExpressText' });
         tx.textContent = '快';
-        g.appendChild(tx);
+        dot.appendChild(tx);
       } else {
-        g.appendChild(svgEl('circle', { cx: x, cy: y, r: 10, class: 'trainPulse', style: 'stroke:' + line.color }));
-        g.appendChild(svgEl('circle', { cx: x, cy: y, r: 5.4, class: 'trainCore', style: 'stroke:' + line.color }));
-        g.appendChild(svgEl('circle', { cx: x, cy: y, r: 1.5, class: 'trainCenter', style: 'fill:' + line.color }));
+        dot.appendChild(svgEl('circle', { cx: 0, cy: 0, r: 10, class: 'trainPulse', style: 'stroke:' + line.color }));
+        dot.appendChild(svgEl('circle', { cx: 0, cy: 0, r: 5.4, class: 'trainCore', style: 'stroke:' + line.color }));
+        dot.appendChild(svgEl('circle', { cx: 0, cy: 0, r: 1.5, class: 'trainCenter', style: 'fill:' + line.color }));
       }
-      const arrow = svgEl('g', { transform: 'translate(' + x.toFixed(2) + ' ' + y.toFixed(2) + ') rotate(' + angle.toFixed(1) + ')' });
+      const arrow = svgEl('g', { transform: 'rotate(' + angle.toFixed(1) + ')' });
       arrow.appendChild(svgEl('path', {
         d: 'M8.4 -3.2 L13.8 0 L8.4 3.2 Z',
         class: 'trainArrow',
         fill: dir.express ? 'var(--express)' : line.color,
       }));
-      g.appendChild(arrow);
+      dot.appendChild(arrow);
+      g.appendChild(dot);
       let nextName = dir.to;
       const nextStart = pos.dwelling ? (pos.runEnd || pos.i + 1) + 1 : pos.i + 1;
       for (let k = nextStart; k < dir.order.length; k++) {
@@ -3095,6 +3346,7 @@ let rafAt = 0;
 function tick(force) {
   if (!state.line) return;
   const now = nowSim();
+  applyLineGate(false);
   if (state.remote && state.remote.date !== todayKeyShanghai()) { state.remote = null; depCache.clear(); }
   if (state.calib && state.calib.date !== todayKey(nowSim())) { state.calib = null; depCache.clear(); renderCalib(); }
   const day = dayTypeOf(now);
@@ -3546,6 +3798,9 @@ async function main() {
     fetch('timetable.json', { cache: 'no-store' }).catch(() => null),
   ]);
   state.data = await res.json();
+  state.data._allLines = state.data.lines.slice();
+  state.data.lines = filterLinesAt(state.data._allLines, gateTime());
+  state._lineGateSig = state.data.lines.map((l) => l.name + '#' + l.id).join('|');
   if (expRes.ok) attachExpress(state.data, await expRes.json());
   if (ttRes && ttRes.ok) {
     try { attachTimetable(state.data, await ttRes.json()); } catch (e) { console.warn('timetable.json 读取失败', e); }
@@ -3564,7 +3819,7 @@ async function main() {
     state.data.lines.find((l) => l.code === '1') || state.data.lines[0];
   selectLine(line, wantSt);
   state.day = dayTypeOf(nowSim());
-  globalThis.__gz = { state, selectLine, selectStation, renderMap, renderPanel, nowSim, tick, trainPos, dwellFor, depsFor, activeTrains, stationDwell, originDwellFor, dirShift, dirAnchor, remoteFor, refreshRemote, refreshStatus, renderStatus, normalizeStatus, activeStatus, statusLineInfo, statusWhen, normalizeNotices, activeNotices, noticeAt, stationEffect, lineEffect, noticeLabel, noticeWhen, refreshNotices, renderDataState, renderCalibTrains, calibrationInput, nextArrivalsAt, applyCalibration, clearCalibration, renderCalib, todayKeyShanghai, dwellWith, ensureExp, offsetsOf, dwellBase, lineBadgeHTML, applyTheme, cycleTheme, jumpToTime, resetToNow, currentTimeInput, setSpeed, showModal, hideModal, hideAllModals, openSpeedModal, openTimeModal, openNetModal, attachTimetable, ttUsable, dropTrip, isDroppedTrip, localDrops, remoteDrops, refreshWeather, initAuth, refreshAuthUI, renderAuthModal, openAuthModal, authSendEmailCode, authVerifyEmailCode, authLoginLocal, authRegisterLocal, authLogout, resetTurnstile, writeGate, authRequired, backupReadOnly, isLoggedIn, authOnMain, mountTurnstileWidget, currentTurnstileToken, openLogModal, closeLogModal, loadLogs, renderLogList, restoreLogEvent, saveProfile, askConfirm, resolveConfirm, onProfileAvatarFileChange, resetProfileAvatar };
+  globalThis.__gz = { state, selectLine, selectStation, renderMap, renderPanel, nowSim, tick, trainPos, dwellFor, depsFor, activeTrains, stationDwell, originDwellFor, dirShift, dirAnchor, remoteFor, refreshRemote, refreshStatus, renderStatus, normalizeStatus, activeStatus, statusLineInfo, statusWhen, normalizeNotices, activeNotices, noticeAt, stationEffect, lineEffect, noticeLabel, noticeWhen, refreshNotices, renderDataState, renderCalibTrains, calibrationInput, nextArrivalsAt, collectArrivals, applyCalibration, clearCalibration, renderCalib, todayKeyShanghai, dwellWith, ensureExp, offsetsOf, dwellBase, lineBadgeHTML, applyTheme, cycleTheme, jumpToTime, resetToNow, currentTimeInput, setSpeed, showModal, hideModal, hideAllModals, openSpeedModal, openTimeModal, openNetModal, attachTimetable, ttUsable, dropTrip, isDroppedTrip, localDrops, remoteDrops, refreshWeather, initAuth, refreshAuthUI, renderAuthModal, openAuthModal, authSendEmailCode, authVerifyEmailCode, authLoginLocal, authRegisterLocal, authLogout, resetTurnstile, writeGate, authRequired, backupReadOnly, isLoggedIn, authOnMain, mountTurnstileWidget, currentTurnstileToken, openLogModal, closeLogModal, loadLogs, renderLogList, restoreLogEvent, saveProfile, askConfirm, resolveConfirm, onProfileAvatarFileChange, resetProfileAvatar, applyLineGate, filterLinesAt, lineAvailableAt };
   initAuth();
   tick(true);
   initStatus();
