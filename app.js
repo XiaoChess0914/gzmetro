@@ -2771,28 +2771,42 @@ function railNormalizeScroll() {
   else if (top > maxTop - cycle * 0.75) { top -= cycle; changed = true; }
   if (changed) bar.scrollTop = Math.max(0, Math.min(maxTop, top));
 }
-function revealRailLine(name) {
+function railClosestItem(key) {
   const bar = $('#lineBar');
-  if (!bar) return;
+  if (!bar || !key) return null;
   const br = bar.getBoundingClientRect();
+  if (!br || !br.height) return null;
   const center = railCenterY(br);
-  const candidates = railLines().filter((el) => el.dataset.key === name);
   let best = null, bestD = Infinity;
-  for (const el of candidates) {
+  for (const el of railLines()) {
+    if (el.dataset.key !== key) continue;
     const r = el.getBoundingClientRect();
     if (!r || !r.height) continue;
     const d = Math.abs((r.top + r.bottom) / 2 - center);
     if (d < bestD) { bestD = d; best = el; }
   }
-  if (best) railScrollToItem(best, false);
+  return best;
+}
+function revealRailLine(name) {
+  const item = railClosestItem(name);
+  if (item) railScrollToItem(item, false);
+}
+function railRecenterCurrent() {
+  updateRailPadding();
+  const key = state.line && state.line.name;
+  if (key) {
+    const item = railClosestItem(key);
+    if (item) railScrollToItem(item, false);
+  }
+  updateRailVisuals();
 }
 function scheduleRailSnap(delay) {
   clearTimeout(railSnapTimer);
   railSnapTimer = setTimeout(() => {
     if (railProgrammaticUntil && railNow() < railProgrammaticUntil) return;
     const key = state.line && state.line.name;
-    const item = nearestRailLine();
-    if (!item || item.dataset.key !== key) return;
+    const item = railClosestItem(key);
+    if (!item) return;
     railScrollToItem(item, false);
     updateRailVisuals();
   }, delay == null ? 140 : delay);
@@ -2844,7 +2858,28 @@ function bindRailScroll() {
     });
     scheduleRailSnap(160);
   }, { passive: true });
-  window.addEventListener('resize', () => { updateRailPadding(); updateRailVisuals(); });
+  const recenterLater = () => {
+    const raf = globalThis.requestAnimationFrame || ((fn) => setTimeout(fn, 16));
+    raf(() => railRecenterCurrent());
+    setTimeout(() => railRecenterCurrent(), 120);
+  };
+  window.addEventListener('resize', recenterLater);
+  if (document.addEventListener) {
+    document.addEventListener('fullscreenchange', recenterLater);
+    document.addEventListener('webkitfullscreenchange', recenterLater);
+  }
+  if (typeof ResizeObserver !== 'undefined') {
+    let lastH = 0;
+    const ro = new ResizeObserver(() => {
+      const h = bar.clientHeight || 0;
+      if (!h || (lastH && Math.abs(h - lastH) < 1)) return;
+      lastH = h;
+      recenterLater();
+    });
+    const track = bar.closest ? (bar.closest('.railWrap') || bar) : bar;
+    try { ro.observe(track, { box: 'border-box' }); }
+    catch (_) { ro.observe(track); }
+  }
 }
 
 function buildLineBar() {
