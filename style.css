@@ -624,3 +624,14 @@ html:fullscreen .railSwatch,html:-webkit-full-screen .railSwatch{width:28px;heig
 html:fullscreen .railPointer,html:-webkit-full-screen .railPointer{left:0;right:7px;height:29px}
 
 
+
+/* 公告展开 */
+.saNotice[data-nkey]{cursor:pointer}
+.saNotice[data-nkey]:hover{background:var(--hover)}
+.saNotice.is-open{background:var(--hover)}
+.saToggle{flex:0 0 auto;font-size:9px;color:var(--accent);border:1px solid var(--line-strong);border-radius:2px;padding:1px 4px;line-height:1.2}
+.saNoticeBody{padding:6px 8px 8px 10px;border-top:1px dashed var(--line);font-size:10.5px;line-height:1.65;color:var(--dim);white-space:normal}
+.saNoticeFull{color:var(--txt);word-break:break-word}
+.saNoticeMeta{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:4px;font-size:9.5px;color:var(--dim2)}
+.saSource{color:var(--accent);text-decoration:none}
+.mapReset{position:absolute;right:10px;bottom:10px;z-index:2;padding:3px 7px;font-size:10px}

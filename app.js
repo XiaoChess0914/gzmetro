@@ -80,6 +80,7 @@ const state = {
   noticesError: '',
   noticesOk: false,
   noticesUpdatedAt: 0,
+  openNotices: new Set(),
   weather: null,
   dataMin: -1,
   view: { z: 1, x: 0, y: 0 },
@@ -1669,12 +1670,20 @@ function renderStatus() {
     return '<div class="saRow"><span class="saLine" style="--c:' + esc(info.color) + '">' + esc(info.name) + '</span>' +
       '<span class="saText">' + esc(x.stateText) + '</span><span class="saWhen">' + esc(statusWhen(x)) + '</span></div>';
   });
-  const noticeRows = activeNotices().slice(0, 5).map((n) => {
+  const noticeRows = [];
+  for (const n of activeNotices().slice(0, 5)) {
+    const key = noticeKey(n);
+    const open = state.openNotices.has(key);
+    const hasMore = !!(n.title || n.source);
     const detail = n.effect === 'adjust' && n.title ? '<span class="saDetail" title="' + esc(n.title) + '">' + esc(n.title) + '</span>' : '';
-    return '<div class="saRow saNotice"><span class="saLine" style="--c:' + esc(lineColor(n.lineName)) + '">' + esc(n.lineName) + '</span>' +
+    noticeRows.push('<div class="saRow saNotice' + (open ? ' is-open' : '') + '"' + (hasMore ? ' data-nkey="' + esc(key) + '" tabindex="0" role="button" aria-expanded="' + (open ? 'true' : 'false') + '"' : '') + '><span class="saLine" style="--c:' + esc(lineColor(n.lineName)) + '">' + esc(n.lineName) + '</span>' +
       '<span class="saText">' + esc((n.station ? n.station + ' ' : '') + noticeLabel(n.effect)) + '</span>' + detail +
-      '<span class="saWhen">' + esc(noticeWhen(n)) + '</span></div>';
-  });
+      '<span class="saWhen">' + esc(noticeWhen(n)) + '</span>' + (hasMore ? '<span class="saToggle">' + (open ? '收起' : '展开') + '</span>' : '') + '</div>');
+    if (open) {
+      const src = /^https?:///.test(n.source || '') ? '<a class="saSource" href="' + esc(n.source) + '" target="_blank" rel="noopener">查看官方原文</a>' : '';
+      noticeRows.push('<div class="saNoticeBody">' + (n.title ? '<div class="saNoticeFull">' + esc(n.title) + '</div>' : '') + '<div class="saNoticeMeta">' + esc((n.station ? n.station + ' · ' : '') + noticeLabel(n.effect) + ' · ' + noticeWhen(n)) + src + '</div></div>');
+    }
+  }
   const rows = noticeRows.concat(statusRows);
   const noticeLinked = !!(SYNC && SYNC.base);
   const noticePending = noticeLinked && !state.noticesOk && !state.noticesError;
@@ -1757,6 +1766,10 @@ function noticeLabel(effect) {
   if (effect === 'suspended') return '全线中断';
   if (effect === 'adjust') return '运营调整';
   return '';
+}
+
+function noticeKey(n) {
+  return [n.lineName || '', n.station || '', n.effect || '', n.start || 0, n.end || 0, n.title || ''].join('|');
 }
 
 function noticeWhen(n) {
@@ -2588,7 +2601,7 @@ function trainAngle(line, proj, pos) {
 
 /* ---------- 投影 ---------- */
 function makeProjection(line) {
-  const W = 1000, H = 680, PAD = 72;
+  const W = 1000, H = 680, PAD = line.stations.length >= 24 ? 130 : 96;
   let latSum = 0;
   for (const p of line.route) latSum += p[1];
   const lat0 = latSum / line.route.length;
@@ -3132,6 +3145,10 @@ function renderLabelsInto(layer) {
     layer.appendChild(g);
   }
 }
+function resetView() {
+  state.view = { z: 1, x: 0, y: 0 };
+  applyView();
+}
 function applyView() {
   if (!state.world) return;
   const v = state.view;
@@ -3202,21 +3219,24 @@ function updateTrains(now) {
       const g = svgEl('g', { class: 'trainDot' + (dir.express ? ' express' : '') + (pos.dwelling ? ' dwelling' : ''), style: 'cursor:pointer' });
       const z = (state.view && state.view.z) ? state.view.z : 1;
       const inv = 1 / z;
-      const dot = svgEl('g', { transform: 'translate(' + x.toFixed(2) + ' ' + y.toFixed(2) + ') scale(' + inv.toFixed(4) + ')' });
+      let rootScale = 1;
+      try { const m = state.svg && state.svg.getScreenCTM ? state.svg.getScreenCTM() : null; if (m && m.a) rootScale = Math.abs(m.a); } catch {}
+      const iconScale = inv / (rootScale || 1);
+      const dot = svgEl('g', { transform: 'translate(' + x.toFixed(2) + ' ' + y.toFixed(2) + ') scale(' + iconScale.toFixed(5) + ')' });
       const angle = trainAngle(line, state.proj, pos);
       if (dir.express) {
-        dot.appendChild(svgEl('rect', { x: -5.2, y: -5.2, width: 10.4, height: 10.4, rx: 2, class: 'trainExpressMark' }));
-        const tx = svgEl('text', { x: 0, y: 0.4, 'text-anchor': 'middle', 'dominant-baseline': 'middle', style: 'font-size:7.2px', class: 'trainExpressText' });
+        dot.appendChild(svgEl('rect', { x: -7.4, y: -7.4, width: 14.8, height: 14.8, rx: 2.4, class: 'trainExpressMark' }));
+        const tx = svgEl('text', { x: 0, y: 0.4, 'text-anchor': 'middle', 'dominant-baseline': 'middle', style: 'font-size:9.6px', class: 'trainExpressText' });
         tx.textContent = '快';
         dot.appendChild(tx);
       } else {
-        dot.appendChild(svgEl('circle', { cx: 0, cy: 0, r: 10, class: 'trainPulse', style: 'stroke:' + line.color }));
-        dot.appendChild(svgEl('circle', { cx: 0, cy: 0, r: 5.4, class: 'trainCore', style: 'stroke:' + line.color }));
-        dot.appendChild(svgEl('circle', { cx: 0, cy: 0, r: 1.5, class: 'trainCenter', style: 'fill:' + line.color }));
+        dot.appendChild(svgEl('circle', { cx: 0, cy: 0, r: 11.2, class: 'trainPulse', style: 'stroke:' + line.color }));
+        dot.appendChild(svgEl('circle', { cx: 0, cy: 0, r: 6.2, class: 'trainCore', style: 'stroke:' + line.color }));
+        dot.appendChild(svgEl('circle', { cx: 0, cy: 0, r: 1.8, class: 'trainCenter', style: 'fill:' + line.color }));
       }
       const arrow = svgEl('g', { transform: 'rotate(' + angle.toFixed(1) + ')' });
       arrow.appendChild(svgEl('path', {
-        d: 'M8.4 -3.2 L13.8 0 L8.4 3.2 Z',
+        d: 'M10.5 -4 L17 0 L10.5 4 Z',
         class: 'trainArrow',
         fill: dir.express ? 'var(--express)' : line.color,
       }));
@@ -3502,13 +3522,10 @@ function bindView() {
     zoomAt(p.x, p.y, state.view.z * Math.exp(-e.deltaY * 0.0012));
   }, { passive: false });
 
-  svg.addEventListener('dblclick', () => {
-    state.view = { z: 1, x: 0, y: 0 };
-    applyView();
-  });
+  svg.addEventListener('dblclick', resetView);
 }
 function zoomAt(px, py, z) {
-  z = clamp(z, 0.85, 4.5);
+  z = clamp(z, 0.85, 3.5);
   const v = state.view;
   const ratio = z / v.z;
   v.x = px - (px - v.x) * ratio;
@@ -3699,6 +3716,23 @@ function bindUI() {
   $('#aboutBtn').addEventListener('click', () => showModal('#about'));
   $('#closeAbout').addEventListener('click', () => hideModal('#about'));
   $('#about').addEventListener('click', (e) => { if (e.target.id === 'about') hideModal('#about'); });
+  const serviceAlert = $('#serviceAlert');
+  if (serviceAlert) {
+    const toggleNotice = (target) => {
+      const row = target && target.closest ? target.closest('[data-nkey]') : null;
+      if (!row) return;
+      const key = row.getAttribute('data-nkey');
+      if (!key) return;
+      if (state.openNotices.has(key)) state.openNotices.delete(key); else state.openNotices.add(key);
+      renderStatus();
+    };
+    serviceAlert.addEventListener('click', (e) => toggleNotice(e.target));
+    serviceAlert.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleNotice(e.target); }
+    });
+  }
+  const mapReset = $('#mapReset');
+  if (mapReset) mapReset.addEventListener('click', resetView);
   const authBtn = $('#authBtn');
   if (authBtn) authBtn.addEventListener('click', openAuthModal);
   const authClose = $('#authClose');
