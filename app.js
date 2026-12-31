@@ -2999,6 +2999,11 @@ function selectLine(line, preferName) {
 }
 
 /* ---------- 地图 ---------- */
+function rootScaleNow() {
+  try { const m = state.svg && state.svg.getScreenCTM ? state.svg.getScreenCTM() : null; if (m && m.a) return Math.abs(m.a) || 1; } catch {}
+  return 1;
+}
+
 function renderMap() {
   const line = state.line;
   const svg = $('#map');
@@ -3039,24 +3044,26 @@ function renderMap() {
     const [x, y] = xy;
     const transfer = st.hc && st.hc.length > 0;
     const selected = i === state.station;
-    const g = svgEl('g', { class: 'stationNode', 'data-i': i });
+    const mk = 1 / rootScaleNow();
+    const g = svgEl('g', { class: 'stationNode', 'data-i': i, transform: 'translate(' + x.toFixed(2) + ' ' + y.toFixed(2) + ') scale(' + mk.toFixed(5) + ')' });
+    const R = { selected: 4.8, notice: 4.2, transfer: 2.9, normal: 2.1, core: 0.85, hit: 10 };
     if (selected) {
-      g.appendChild(svgEl('circle', { cx: x, cy: y, r: 12, class: 'mapSelRing' }));
+      g.appendChild(svgEl('circle', { cx: 0, cy: 0, r: R.selected, class: 'mapSelRing' }));
     }
     const fx = stationEffect(line.name, st.name);
     if (fx && fx !== 'suspended') {
-      g.appendChild(svgEl('circle', { cx: x, cy: y, r: 9.5, class: 'mapNoticeRing ' + fx }));
-      const fxText = svgEl('text', { x: x, y: y - 13, 'text-anchor': 'middle', class: 'mapNoticeText ' + fx });
+      g.appendChild(svgEl('circle', { cx: 0, cy: 0, r: R.notice, class: 'mapNoticeRing ' + fx }));
+      const fxText = svgEl('text', { x: 0, y: -11, 'text-anchor': 'middle', class: 'mapNoticeText ' + fx });
       fxText.textContent = fx === 'closed' ? '关' : '飞';
       g.appendChild(fxText);
     }
     g.appendChild(svgEl('circle', {
-      cx: x, cy: y, r: transfer ? 5.6 : 3.6,
+      cx: 0, cy: 0, r: transfer ? R.transfer : R.normal,
       class: transfer ? 'mapTransfer' : 'mapStation',
       style: transfer ? 'stroke:' + line.color : '',
     }));
-    if (transfer) g.appendChild(svgEl('circle', { cx: x, cy: y, r: 1.7, class: 'mapTransferCore' }));
-    g.appendChild(svgEl('circle', { cx: x, cy: y, r: 13, fill: 'transparent', style: 'cursor:pointer' }));
+    if (transfer) g.appendChild(svgEl('circle', { cx: 0, cy: 0, r: R.core, class: 'mapTransferCore' }));
+    g.appendChild(svgEl('circle', { cx: 0, cy: 0, r: R.hit, fill: 'transparent', style: 'cursor:pointer' }));
     const title = svgEl('title'); title.textContent = st.name; g.appendChild(title);
     g.addEventListener('click', (e) => { e.stopPropagation(); selectStation(i); });
     dots.appendChild(g);
@@ -3079,16 +3086,18 @@ function renderLabelsInto(layer) {
   if (!layer || !line || !proj || !geom) return;
   layer.innerHTML = '';
   const z = (state.view && state.view.z) ? state.view.z : 1;
-  const inv = 1 / z;
+  const rs = rootScaleNow();
+  const unit = 1 / (z * rs); // world units per CSS pixel
   const boxes = [];
   const hit = (r) => boxes.some((b) => !(r.x + r.w < b.x || r.x > b.x + b.w || r.y + r.h < b.y || r.y > b.y + b.h));
-  // 站点圆点和选中环作为障碍，避免站名被线路标记盖住
+  // 站点标记按屏幕像素固定绘制；缩放后标记会放大，障碍使用其世界坐标半径
   for (let i = 0; i < line.stations.length; i++) {
     const st = line.stations[i];
     const xy = stationXY(line, proj, st);
     if (!xy) continue;
-    const r = (i === state.station ? 14 : (st.hc && st.hc.length ? 7.2 : 5.2)) + 2;
-    boxes.push({ x: xy[0] - r, y: xy[1] - r, w: r * 2, h: r * 2 });
+    const transfer = st.hc && st.hc.length > 0;
+    const rr = (i === state.station ? 5.8 : (transfer ? 3.8 : 3.0)) / rs;
+    boxes.push({ x: xy[0] - rr, y: xy[1] - rr, w: rr * 2, h: rr * 2 });
   }
   const order = line.stations.map((s, i) => i).sort((a, b) => {
     const pa = (a === state.station ? 3 : 0) + (line.stations[a].hc.length ? 2 : 0);
@@ -3103,32 +3112,34 @@ function renderLabelsInto(layer) {
     const selected = i === state.station;
     const transfer = st.hc && st.hc.length > 0;
     const name = st.name;
-    const fs = transfer ? 11.5 : 10.5;
-    const wS = name.length * fs + 8, hS = 15;
-    const w = wS * inv, h = hS * inv;
+    const fs = selected ? 11.2 : (transfer ? 10.4 : 9.6);
+    const wS = name.length * fs + 7, hS = 14.5;
+    const w = wS * unit, h = hS * unit;
     const p1 = geom.ptAtS(clamp(st.s - 0.003, 0, 0.9999));
     const p2 = geom.ptAtS(clamp(st.s + 0.003, 0, 0.9999));
     const q1 = proj(p1[0], p1[1]), q2 = proj(p2[0], p2[1]);
     let nx = -(q2[1] - q1[1]), ny = q2[0] - q1[0];
     const nl = Math.hypot(nx, ny) || 1; nx /= nl; ny /= nl;
     if (ny > 0) { nx = -nx; ny = -ny; }
-    const base = Math.max(21, (selected ? 14 : 8) * z + 12);
+    const obs = selected ? 5.8 : (transfer ? 3.8 : 3.0);
+    const obsR = obs * z;
+    const hw = wS / 2, hh = hS / 2;
+    const offN = obsR + (Math.abs(nx) >= Math.abs(ny) ? hw : hh) + 2.5;
+    const sideX = obsR + hw + 2.5, sideY = obsR + hh + 2.5;
     const cands = [
-      [nx * base, ny * base], [-nx * base, -ny * base],
-      [nx * base * 0.65 + base * 0.5, ny * base * 0.65 - base * 0.5],
-      [nx * base * 0.65 - base * 0.5, ny * base * 0.65 + base * 0.5],
-      [0, -Math.max(20, (selected ? 14 : 9) * z + 10)], [0, Math.max(20, (selected ? 14 : 9) * z + 10)],
+      [nx * offN, ny * offN], [-nx * offN, -ny * offN],
+      [sideX, 0], [-sideX, 0], [0, -sideY], [0, sideY],
     ];
     let rect = null;
     for (const [dxS, dyS] of cands) {
-      const cx = x + dxS * inv, cy = y + dyS * inv;
+      const cx = x + dxS * unit, cy = y + dyS * unit;
       const r = { x: cx - w / 2, y: cy - h / 2, w, h };
       if (selected || !hit(r)) { rect = r; break; }
     }
     if (!rect) continue;
     boxes.push(rect);
     const cx = rect.x + rect.w / 2, cy = rect.y + rect.h / 2;
-    const g = svgEl('g', { transform: 'translate(' + cx.toFixed(2) + ' ' + cy.toFixed(2) + ') scale(' + inv.toFixed(5) + ')' });
+    const g = svgEl('g', { transform: 'translate(' + cx.toFixed(2) + ' ' + cy.toFixed(2) + ') scale(' + unit.toFixed(5) + ')' });
     if (selected) {
       g.appendChild(svgEl('rect', {
         x: -wS / 2 - 3, y: -hS / 2 - 1, width: wS + 6, height: hS + 2, rx: 2, class: 'mapSelBox',
@@ -3219,24 +3230,23 @@ function updateTrains(now) {
       const g = svgEl('g', { class: 'trainDot' + (dir.express ? ' express' : '') + (pos.dwelling ? ' dwelling' : ''), style: 'cursor:pointer' });
       const z = (state.view && state.view.z) ? state.view.z : 1;
       const inv = 1 / z;
-      let rootScale = 1;
-      try { const m = state.svg && state.svg.getScreenCTM ? state.svg.getScreenCTM() : null; if (m && m.a) rootScale = Math.abs(m.a); } catch {}
-      const iconScale = inv / (rootScale || 1);
+      const iconScale = inv / rootScaleNow();
       const dot = svgEl('g', { transform: 'translate(' + x.toFixed(2) + ' ' + y.toFixed(2) + ') scale(' + iconScale.toFixed(5) + ')' });
       const angle = trainAngle(line, state.proj, pos);
       if (dir.express) {
-        dot.appendChild(svgEl('rect', { x: -7.4, y: -7.4, width: 14.8, height: 14.8, rx: 2.4, class: 'trainExpressMark' }));
-        const tx = svgEl('text', { x: 0, y: 0.4, 'text-anchor': 'middle', 'dominant-baseline': 'middle', style: 'font-size:9.6px', class: 'trainExpressText' });
+        dot.appendChild(svgEl('rect', { x: -6.5, y: -6.5, width: 13, height: 13, rx: 2.2, class: 'trainOuter' }));
+        dot.appendChild(svgEl('rect', { x: -5.2, y: -5.2, width: 10.4, height: 10.4, rx: 1.7, class: 'trainExpressMark' }));
+        const tx = svgEl('text', { x: 0, y: 0.3, 'text-anchor': 'middle', 'dominant-baseline': 'middle', style: 'font-size:7.1px', class: 'trainExpressText' });
         tx.textContent = '快';
         dot.appendChild(tx);
       } else {
-        dot.appendChild(svgEl('circle', { cx: 0, cy: 0, r: 11.2, class: 'trainPulse', style: 'stroke:' + line.color }));
-        dot.appendChild(svgEl('circle', { cx: 0, cy: 0, r: 6.2, class: 'trainCore', style: 'stroke:' + line.color }));
-        dot.appendChild(svgEl('circle', { cx: 0, cy: 0, r: 1.8, class: 'trainCenter', style: 'fill:' + line.color }));
+        dot.appendChild(svgEl('circle', { cx: 0, cy: 0, r: 4.6, class: 'trainOuter' }));
+        dot.appendChild(svgEl('circle', { cx: 0, cy: 0, r: 3.1, class: 'trainCore', style: 'stroke:' + line.color }));
+        dot.appendChild(svgEl('circle', { cx: 0, cy: 0, r: 0.95, class: 'trainCenter', style: 'fill:' + line.color }));
       }
       const arrow = svgEl('g', { transform: 'rotate(' + angle.toFixed(1) + ')' });
       arrow.appendChild(svgEl('path', {
-        d: 'M10.5 -4 L17 0 L10.5 4 Z',
+        d: 'M5.2 -1.9 L8.8 0 L5.2 1.9 Z',
         class: 'trainArrow',
         fill: dir.express ? 'var(--express)' : line.color,
       }));

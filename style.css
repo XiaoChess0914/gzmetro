@@ -38,7 +38,7 @@
   --map-grid:#eef0f3; --map-casing:#ffffff; --map-label:#3a4149; --map-label-strong:#1d2228;
   --map-halo:#ffffff; --map-station:#ffffff; --map-station-stroke:#20252b;
   --map-transfer-fill:#ffffff; --map-transfer-core:#20252b; --map-train-fill:#ffffff;
-  --map-arrow-stroke:#ffffff; --map-selbox:#ffffff; --map-sel:#c8102e;
+  --map-arrow-stroke:#ffffff; --map-train-ring:#1d2228; --map-selbox:#ffffff; --map-sel:#c8102e;
   --fc-bg:#ffffff; --fc-first:#fff8f7; --fc-line:#ece7e5; --fc-text:#2a2725;
   --fc-dim:#8f8784; --fc-red:#b5122d; --fc-head:#b5122d;
   --input-bg:#ffffff;
@@ -54,7 +54,7 @@
   --map-grid:#1a2028; --map-casing:#0b0f14; --map-label:#c7cfd9; --map-label-strong:#eef2f6;
   --map-halo:#0b0f14; --map-station:#0b0f14; --map-station-stroke:#d4dbe4;
   --map-transfer-fill:#0b0f14; --map-transfer-core:#ffffff; --map-train-fill:#ffffff;
-  --map-arrow-stroke:#0b0f14; --map-selbox:#0b0f14; --map-sel:#ff596c;
+  --map-arrow-stroke:#0b0f14; --map-train-ring:#ffffff; --map-selbox:#0b0f14; --map-sel:#ff596c;
   --fc-bg:#171b20; --fc-first:#1d2024; --fc-line:#2c3239; --fc-text:#eef1f4;
   --fc-dim:#9aa3ad; --fc-red:#ff6b7d; --fc-head:#b5122d;
   --input-bg:#12171d;
@@ -179,9 +179,9 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
 
 .mapCasing{stroke:var(--map-casing);stroke-width:10;fill:none;stroke-linecap:round;stroke-linejoin:round}
 .mapLine{stroke-width:5;fill:none;stroke-linecap:round;stroke-linejoin:round}
-.mapSelRing{fill:none;stroke:var(--map-sel);stroke-width:1.4;opacity:.9}
-.mapStation{fill:var(--map-station);stroke:var(--map-station-stroke);stroke-width:1.4}
-.mapTransfer{fill:var(--map-transfer-fill);stroke-width:2.4}
+.mapSelRing{fill:none;stroke:var(--map-sel);stroke-width:1;opacity:.9}
+.mapStation{fill:var(--map-station);stroke:var(--map-station-stroke);stroke-width:0.9}
+.mapTransfer{fill:var(--map-transfer-fill);stroke-width:1.2}
 .mapTransferCore{fill:var(--map-transfer-core)}
 .mapLabel{
   font-family:"Noto Sans SC","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
@@ -191,12 +191,13 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
 .mapLabel.transfer{fill:var(--map-label-strong)}
 .mapLabel.selected{fill:var(--map-sel);font-weight:800}
 .mapSelBox{fill:var(--map-selbox);stroke:var(--map-sel);stroke-width:1}
-.trainCore{fill:var(--map-train-fill);stroke-width:2.2}
-.trainPulse{fill:none;stroke-width:1.2;opacity:.35}
+.trainCore{fill:var(--map-train-fill);stroke-width:1.2}
+.trainOuter{fill:none;stroke:var(--map-train-ring);stroke-width:1.2;pointer-events:none}
+.trainPulse{fill:none;stroke-width:0.9;opacity:.4}
 .trainCenter{stroke:none}
-.trainExpressMark{fill:var(--express);stroke:var(--map-train-fill);stroke-width:1.2}
+.trainExpressMark{fill:var(--express);stroke:var(--map-train-fill);stroke-width:0.9}
 .trainExpressText{fill:#1b1205;font-weight:800;pointer-events:none}
-.trainArrow{stroke:var(--map-arrow-stroke);stroke-width:1.1;stroke-linejoin:round}
+.trainArrow{stroke:var(--map-arrow-stroke);stroke-width:0.75;stroke-linejoin:round}
 
 .legend{
   position:absolute;left:12px;bottom:10px;display:flex;gap:12px;flex-wrap:wrap;
