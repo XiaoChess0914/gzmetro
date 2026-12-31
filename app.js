@@ -3876,6 +3876,23 @@ function bindUI() {
   bindNetView();
 }
 
+function hydrateVariantDirs(data) {
+  for (const l of (data.lines || [])) {
+    for (const d of (l.dirs || [])) {
+      for (const ed of (d.expDirs || [])) {
+        if (!ed.stopSet) {
+          const names = ed.stopNames || (ed.order || []).map(i => (l.stations[i] || {}).name).filter(Boolean);
+          ed.stopNames = names;
+          ed.stopSet = new Set(names);
+        }
+        if (ed.baseTo == null) ed.baseTo = d.to;
+        if (!ed.baseDir) ed.baseDir = d;
+        if (ed.express == null) ed.express = false;
+      }
+    }
+  }
+}
+
 /* ---------- 启动 ---------- */
 async function main() {
   const [res, expRes, ttRes] = await Promise.all([
@@ -3891,6 +3908,7 @@ async function main() {
   if (ttRes && ttRes.ok) {
     try { attachTimetable(state.data, await ttRes.json()); } catch (e) { console.warn('timetable.json 读取失败', e); }
   }
+  hydrateVariantDirs(state.data);
   for (const l of state.data.lines) colorByName.set(l.name, l.color);
   state.calib = readCalib();
   state.drops = readDrops();
@@ -3905,7 +3923,7 @@ async function main() {
     state.data.lines.find((l) => l.code === '1') || state.data.lines[0];
   selectLine(line, wantSt);
   state.day = dayTypeOf(nowSim());
-  globalThis.__gz = { state, selectLine, selectStation, renderMap, renderPanel, nowSim, tick, trainPos, dwellFor, depsFor, activeTrains, stationDwell, originDwellFor, dirShift, dirAnchor, remoteFor, refreshRemote, refreshStatus, renderStatus, normalizeStatus, activeStatus, statusLineInfo, statusWhen, normalizeNotices, activeNotices, noticeAt, stationEffect, lineEffect, noticeLabel, noticeWhen, refreshNotices, renderDataState, renderCalibTrains, calibrationInput, nextArrivalsAt, collectArrivals, applyCalibration, clearCalibration, renderCalib, todayKeyShanghai, dwellWith, ensureExp, offsetsOf, dwellBase, lineBadgeHTML, applyTheme, cycleTheme, jumpToTime, resetToNow, currentTimeInput, setSpeed, showModal, hideModal, hideAllModals, openSpeedModal, openTimeModal, openNetModal, attachTimetable, ttUsable, dropTrip, isDroppedTrip, localDrops, remoteDrops, refreshWeather, initAuth, refreshAuthUI, renderAuthModal, openAuthModal, authSendEmailCode, authVerifyEmailCode, authLoginLocal, authRegisterLocal, authLogout, resetTurnstile, writeGate, authRequired, backupReadOnly, isLoggedIn, authOnMain, mountTurnstileWidget, currentTurnstileToken, openLogModal, closeLogModal, loadLogs, renderLogList, restoreLogEvent, saveProfile, askConfirm, resolveConfirm, onProfileAvatarFileChange, resetProfileAvatar, applyLineGate, filterLinesAt, lineAvailableAt };
+  globalThis.__gz = { state, selectLine, selectStation, renderMap, renderPanel, nowSim, tick, trainPos, dwellFor, depsFor, activeTrains, stationDwell, originDwellFor, dirShift, dirAnchor, remoteFor, refreshRemote, refreshStatus, renderStatus, normalizeStatus, activeStatus, statusLineInfo, statusWhen, normalizeNotices, activeNotices, noticeAt, stationEffect, lineEffect, noticeLabel, noticeWhen, refreshNotices, renderDataState, renderCalibTrains, calibrationInput, nextArrivalsAt, collectArrivals, applyCalibration, clearCalibration, renderCalib, todayKeyShanghai, dwellWith, ensureExp, offsetsOf, dwellBase, lineBadgeHTML, applyTheme, cycleTheme, jumpToTime, resetToNow, currentTimeInput, setSpeed, showModal, hideModal, hideAllModals, openSpeedModal, openTimeModal, openNetModal, attachTimetable, ttUsable, dropTrip, isDroppedTrip, localDrops, remoteDrops, refreshWeather, initAuth, refreshAuthUI, renderAuthModal, openAuthModal, authSendEmailCode, authVerifyEmailCode, authLoginLocal, authRegisterLocal, authLogout, resetTurnstile, writeGate, authRequired, backupReadOnly, isLoggedIn, authOnMain, mountTurnstileWidget, currentTurnstileToken, openLogModal, closeLogModal, loadLogs, renderLogList, restoreLogEvent, saveProfile, askConfirm, resolveConfirm, onProfileAvatarFileChange, resetProfileAvatar, applyLineGate, filterLinesAt, lineAvailableAt, hydrateVariantDirs };
   initAuth();
   tick(true);
   initStatus();

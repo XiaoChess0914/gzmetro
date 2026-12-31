@@ -1450,7 +1450,8 @@ function resolveNoticeLine(token, index) {
 
 function lineHits(text, index) {
   const hits = new Set();
-  let work = String(text || '');
+  const raw = String(text || '').replace(/[（(]\s*含\s*三北\s*[）)]/g, '、三北');
+  let work = raw;
   const candidates = [];
   for (const n of index.lineNames) candidates.push([n, n]);
   for (const [k, v] of index.aliases) candidates.push([k, v]);
@@ -1460,7 +1461,6 @@ function lineHits(text, index) {
     hits.add(v);
     work = work.split(k).join('　');
   }
-  const raw = String(text || '');
   for (const re of [
     /(\d{1,2})\s*(?:、|,|，|和|及|与|\/)\s*(\d{1,2})\s*号线/g,
     /([一二三四五六七八九十]{1,2})\s*(?:、|,|，|和|及|与|\/)\s*([一二三四五六七八九十]{1,2})\s*号线/g,
@@ -1473,6 +1473,17 @@ function lineHits(text, index) {
       }
     }
   }
+  const tok = '(?:\\d{1,2}|[一二三四五六七八九十]{1,3}|三北)';
+  const listRe = new RegExp('(' + tok + '(?:\\s*(?:、|,|，|和|及|与|以及|/|\\/)\\s*' + tok + ')*)\\s*(?:等)?\\s*号线', 'g');
+  let lm;
+  while ((lm = listRe.exec(raw))) {
+    for (const part of lm[1].split(/(?:以及|[、,，和及与/])/)) {
+      const t = part.trim();
+      if (!t) continue;
+      const v = t === '三北' ? resolveNoticeLine('三北线', index) : resolveNoticeLine(t + '号线', index);
+      if (v) hits.add(v);
+    }
+  }
   return Array.from(hits);
 }
 
@@ -1480,7 +1491,7 @@ function effectFromText(text) {
   if (/(全线|整条线|线路).{0,8}(中断|停运|暂停运营|停止运营)/.test(text) || /(?:中断|停运|暂停运营)/.test(text)) return 'suspended';
   if (/停止对外服务|暂停服务|停止服务|关闭|封闭/.test(text)) return 'closed';
   if (/飞站|不停站通过|越站|不停站/.test(text)) return 'skip';
-  if (/行车间隔|压缩(?:至|到)|加开|增开|短线车|短线|快普车|时刻表|增加上线|增运力|延长运营|提前运营|提早|首班车|末班车/.test(text)) return 'adjust';
+  if (/行车间隔|压缩(?:至|到)|加开|增开|短线车|短线|快普车|时刻表|增加上线|增运力|延长|提前|提早|首班车|末班车/.test(text)) return 'adjust';
   return '';
 }
 
@@ -1508,18 +1519,24 @@ function parseNoticeDoc(html, url, index, nowParts) {
   if (AFFIX_ONLY.test(text) && !/(停止对外服务|暂停服务|飞站|不停站通过|关闭|封闭|行车间隔|加开|短线|增运力)/.test(text)) return [];
   const out = [];
   const docDates = dateRangesFromText(text, nowParts);
+  let lastDates = [];
   for (const sentence of splitSentences(text)) {
+    const sentenceDates = dateRangesFromText(sentence, nowParts);
+    if (sentenceDates.length) lastDates = sentenceDates;
     const effect = effectFromText(sentence);
     if (!effect) continue;
     const stations = stationHits(sentence, index);
     const linesSet = new Set(lineHits(sentence, index));
+    if (effect === 'adjust' && /全线网/.test(sentence) && !/基础上/.test(sentence)) {
+      for (const ln of index.lines) if (ln.group === 'metro' && !String(ln.name).startsWith('佛山地铁') && (!ln.retireAt || ln.retireAt > Date.now())) linesSet.add(ln.name);
+    }
     if (!linesSet.size && stations.length) {
       for (const st of stations) for (const ln of (index.stationMap.get(st) || [])) linesSet.add(ln);
     }
     const lines = Array.from(linesSet);
     if (effect === 'adjust') {
       if (!lines.length) continue;
-      let dates = dateRangesFromText(sentence, nowParts);
+      let dates = sentenceDates.length ? sentenceDates : lastDates;
       if (!dates.length) dates = docDates;
       if (!dates.length) continue;
       const tw = timeWindowFromText(sentence);
